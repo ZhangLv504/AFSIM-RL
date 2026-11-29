@@ -1,0 +1,42 @@
+# ****************************************************************************
+# AFSIMRL M0 计时基线场景（与 probe_1v1.txt 完全相同，但去掉 rl_bridge 控制块）
+#
+# 用途：在"不挂载 rl_bridge 插件"或"插件不驱动"的情况下测量纯仿真耗时，
+#       用于与 probe_1v1.txt（插件驱动 15 步）对比。
+# ****************************************************************************
+
+file_path .
+
+end_time 30 sec
+multi_threading false
+random_seed 1
+
+platform_type M0_BLUE_AIRCRAFT WSF_PLATFORM
+   mover WSF_AIR_MOVER
+      update_interval 1.0 sec
+      route
+         position 39:00:00n 116:00:00e altitude 8000 m speed 250 m/s
+         position 40:00:00n 116:00:00e altitude 8000 m speed 250 m/s
+      end_route
+   end_mover
+end_platform_type
+
+platform_type M0_RED_AIRCRAFT WSF_PLATFORM
+   mover WSF_AIR_MOVER
+      update_interval 1.0 sec
+      route
+         position 39:40:00n 116:00:00e altitude 8000 m speed 250 m/s
+         position 38:40:00n 116:00:00e altitude 8000 m speed 250 m/s
+      end_route
+   end_mover
+end_platform_type
+
+platform BLUE1 M0_BLUE_AIRCRAFT
+   side blue
+   heading 0 deg
+end_platform
+
+platform RED1 M0_RED_AIRCRAFT
+   side red
+   heading 180 deg
+end_platform

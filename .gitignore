@@ -1,8 +1,22 @@
 .venv/
 .pytest_cache/
+.workbuddy/
 **/__pycache__/
 *.py[cod]
 *.egg-info/
-workspace/runs/
-mission-exception.log
+# AFSIM 引擎整体忽略，仅保留本项目自研插件源码。
+afsim2.9en/*
+!afsim2.9en/swdev/
+afsim2.9en/swdev/*
+!afsim2.9en/swdev/src/
+afsim2.9en/swdev/src/*
+!afsim2.9en/swdev/src/wsf_plugins/
+afsim2.9en/swdev/src/wsf_plugins/*
+!afsim2.9en/swdev/src/wsf_plugins/wsf_rl_bridge/
+!afsim2.9en/swdev/src/wsf_plugins/wsf_rl_bridge/**
+zip/
+workspace/
+cpp_plugin/build/
+*.log
+编译结果.txt
 

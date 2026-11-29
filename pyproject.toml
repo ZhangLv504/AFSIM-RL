@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "afsim-rl"
+version = "0.1.0"
+description = "Step-level Gymnasium environment for the local AFSIM 2.9 RL bridge"
+requires-python = ">=3.12"
+dependencies = [
+  "gymnasium==1.2.2",
+  "numpy==2.3.5",
+]
+
+[project.optional-dependencies]
+test = ["pytest==9.0.1"]
+
+[tool.setuptools.packages.find]
+include = ["afsim_rl*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

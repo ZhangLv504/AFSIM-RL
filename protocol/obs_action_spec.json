@@ -1,0 +1,92 @@
+{
+  "spec_version": 1,
+  "protocol_version": 1,
+  "units": {
+    "length": "m",
+    "speed": "m/s",
+    "angle": "rad",
+    "time": "s"
+  },
+  "observation": {
+    "dim": 36,
+    "dtype": "float32",
+    "layout": [
+      { "index": 0,  "name": "own_x_norm",           "range": [-1, 1], "source": "approximated", "note": "以首步位置为原点的 ENU 东向 / 75 km" },
+      { "index": 1,  "name": "own_y_norm",           "range": [-1, 1], "source": "approximated", "note": "ENU 北向 / 75 km" },
+      { "index": 2,  "name": "own_alt_norm",         "range": [0, 1],  "source": "engine", "note": "alt / 14000 m" },
+      { "index": 3,  "name": "own_speed_norm",       "range": [0, 1],  "source": "engine", "note": "speed / 420 m/s" },
+      { "index": 4,  "name": "own_sin_heading",      "range": [-1, 1], "source": "engine", "note": "NED 真航向 sin" },
+      { "index": 5,  "name": "own_cos_heading",      "range": [-1, 1], "source": "engine", "note": "NED 真航向 cos" },
+      { "index": 6,  "name": "own_pitch_norm",       "range": [-1, 1], "source": "engine", "note": "pitch / 90 deg" },
+      { "index": 7,  "name": "own_roll_norm",        "range": [-1, 1], "source": "engine", "note": "roll / 180 deg" },
+      { "index": 8,  "name": "own_fuel_ratio",       "range": [0, 1],  "source": "engine", "note": "WsfFuel 剩余量 / 最大量；无燃油组件时为 1.0" },
+      { "index": 9,  "name": "own_ammo_ratio",       "range": [0, 1],  "source": "engine", "note": "GetQuantityRemaining / 首步余量" },
+      { "index": 10, "name": "own_radar_on",         "range": [0, 1],  "source": "engine", "note": "WsfSensor::IsTurnedOn()" },
+      { "index": 11, "name": "own_cooldown_norm",    "range": [0, 1],  "source": "approximated", "note": "WsfWeapon::IsReloading() 布尔近似，尚非剩余冷却比例" },
+      { "index": 12, "name": "own_in_flight_ratio",  "range": [0, 1],  "source": "engine", "note": "按武器平台名称前缀计数 / 2" },
+      { "index": 13, "name": "own_warning",          "range": [0, 1],  "source": "approximated", "note": "25 km 内敌方平台存在的近似告警，后续替换为 RWR/MAWS" },
+      { "index": 14, "name": "track_has",            "range": [0, 1],  "source": "engine", "note": "主航迹列表非空" },
+      { "index": 15, "name": "track_range_norm",     "range": [0, 1],  "source": "engine", "note": "GetRange() / 150 km" },
+      { "index": 16, "name": "track_sin_ata",        "range": [-1, 1], "source": "engine", "note": "wrap(bearing - heading) 的 sin" },
+      { "index": 17, "name": "track_cos_ata",        "range": [-1, 1], "source": "engine", "note": "同上 cos" },
+      { "index": 18, "name": "track_sin_aa",         "range": [-1, 1], "source": "engine", "note": "由航迹速度方向与视线方位计算目标进入角 sin" },
+      { "index": 19, "name": "track_cos_aa",         "range": [-1, 1], "source": "engine", "note": "由航迹速度方向与视线方位计算目标进入角 cos" },
+      { "index": 20, "name": "track_delta_alt_norm", "range": [-1, 1], "source": "engine", "note": "航迹高度差 / 10000 m" },
+      { "index": 21, "name": "track_closure_norm",   "range": [-1, 1], "source": "engine", "note": "GetRangeRate() / 600 m/s" },
+      { "index": 22, "name": "track_target_speed_norm", "range": [0, 1], "source": "engine", "note": "航迹速度矢量模长 / 420 m/s" },
+      { "index": 23, "name": "track_age_norm",       "range": [0, 1],  "source": "engine", "note": "(sim_time - GetUpdateTime()) / 10 s" },
+      { "index": 24, "name": "threat1_active",       "range": [0, 1],  "source": "approximated", "note": "最近敌方平台槽位；尚未限定为来袭导弹" },
+      { "index": 25, "name": "threat1_range_norm",   "range": [0, 1],  "source": "approximated", "note": "最近敌方平台距离 / 100 km" },
+      { "index": 26, "name": "threat1_sin_bearing",  "range": [-1, 1], "source": "approximated", "note": "最近敌方平台相对方位 sin" },
+      { "index": 27, "name": "threat1_cos_bearing",  "range": [-1, 1], "source": "approximated", "note": "最近敌方平台相对方位 cos" },
+      { "index": 28, "name": "threat1_closure_norm", "range": [-1, 1], "source": "approximated", "note": "最近敌方平台接近率 / 600 m/s" },
+      { "index": 29, "name": "threat2_active",       "range": [0, 1],  "source": "approximated", "note": "第二近敌方平台槽位；尚未限定为来袭导弹" },
+      { "index": 30, "name": "threat2_range_norm",   "range": [0, 1],  "source": "approximated", "note": "第二近敌方平台距离 / 100 km" },
+      { "index": 31, "name": "threat2_sin_bearing",  "range": [-1, 1], "source": "approximated", "note": "第二近敌方平台相对方位 sin" },
+      { "index": 32, "name": "threat2_cos_bearing",  "range": [-1, 1], "source": "approximated", "note": "第二近敌方平台相对方位 cos" },
+      { "index": 33, "name": "threat2_closure_norm", "range": [-1, 1], "source": "approximated", "note": "第二近敌方平台接近率 / 600 m/s" },
+      { "index": 34, "name": "remaining_steps_ratio", "range": [0, 1], "source": "engine", "note": "(max_steps - step_idx) / max_steps" },
+      { "index": 35, "name": "boundary_distance_norm", "range": [0, 1], "source": "approximated", "note": "距 75 km 战场边界的余量" }
+    ]
+  },
+  "action": {
+    "dim": 15,
+    "encoding": "one_hot_per_branch",
+    "branches": [
+      { "branch": 0, "name": "heading_delta", "indices": [0, 1, 2, 3, 4], "values_deg": [-45, -15, 0, 15, 45] },
+      { "branch": 1, "name": "altitude_delta", "indices": [5, 6, 7], "values_m": [-1000, 0, 1000] },
+      { "branch": 2, "name": "speed", "indices": [8, 9, 10], "values": ["decelerate_-40", "hold", "accelerate_+40"] },
+      { "branch": 3, "name": "radar", "indices": [11, 12], "values": ["off", "on"] },
+      { "branch": 4, "name": "fire", "indices": [13, 14], "values": ["hold", "fire_one"] }
+    ],
+    "apply_order": ["maneuver", "radar", "fire"],
+    "clamps": {
+      "altitude_m": [1000, 14000],
+      "speed_mps": [180, 420],
+      "radial_accel_mps2": 20.0,
+      "climb_rate_mps": 30.0,
+      "linear_accel_mps2": 10.0
+    }
+  },
+  "action_mask": {
+    "dim": 15,
+    "rules": {
+      "heading": "距边界 5 km 内且继续向外飞时，只保留不恶化或最优回转档位",
+      "altitude": "默认全 1（引擎侧裁剪）",
+      "speed": "默认全 1（引擎侧裁剪）",
+      "radar": "默认全 1",
+      "fire": "无有效主航迹、超最大射程、无弹、装填中或在飞弹数达到 2 时，fire_one(14)=0；fire_hold(13) 恒为 1"
+    }
+  },
+  "constants": {
+    "BATTLEFIELD_HALF_KM": 75,
+    "ALT_MAX_M": 14000,
+    "SPEED_MAX_MPS": 420,
+    "TRACK_RANGE_MAX_KM": 150,
+    "DELTA_ALT_MAX_M": 10000,
+    "CLOSURE_MAX_MPS": 600,
+    "TRACK_AGE_MAX_S": 10,
+    "THREAT_RANGE_MAX_KM": 100,
+    "BOUNDARY_MAX_KM": 75
+  }
+}

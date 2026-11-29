@@ -1,0 +1,73 @@
+# ****************************************************************************
+# AFSIMRL M0 探针场景（route 版）
+#
+# 用途：用带 route 的机型模板复核"起步阶段航向被移动器改写"的问题，
+#       并验证 转向/变速/变高/终止 四条控制指令。不含武器与默认射手。
+#
+# 运行（方案 B：自建 v142 运行时）：
+#   powershell -ExecutionPolicy Bypass -File cpp_plugin\run_probe.ps1
+#
+# 语法注意（AFSIM 2.9）：
+#   1) 仿真参数是顶层命令（end_time / multi_threading / random_seed），无 simulation 块；
+#   2) 具体 platform 里的 mover 属"隐式 edit"语义，必须由 platform_type 承载或显式 add mover；
+#   3) route 写在 mover 块内部（WsfRouteMover::ProcessInput → WsfRouteTypes::LoadInstance）。
+# ****************************************************************************
+
+file_path .
+
+end_time 30 sec
+multi_threading false
+random_seed 1
+
+# ---------------------------------------------------------------------------
+# 蓝方机型：正北 250 m/s 巡航
+# ---------------------------------------------------------------------------
+platform_type M0_BLUE_AIRCRAFT WSF_PLATFORM
+   mover WSF_AIR_MOVER
+      update_interval 1.0 sec
+      route
+         position 39:00:00n 116:00:00e altitude 8000 m speed 250 m/s
+         position 40:00:00n 116:00:00e altitude 8000 m speed 250 m/s
+      end_route
+   end_mover
+end_platform_type
+
+# ---------------------------------------------------------------------------
+# 红方机型：正南 250 m/s 巡航
+# ---------------------------------------------------------------------------
+platform_type M0_RED_AIRCRAFT WSF_PLATFORM
+   mover WSF_AIR_MOVER
+      update_interval 1.0 sec
+      route
+         position 39:40:00n 116:00:00e altitude 8000 m speed 250 m/s
+         position 38:40:00n 116:00:00e altitude 8000 m speed 250 m/s
+      end_route
+   end_mover
+end_platform_type
+
+# ---------------------------------------------------------------------------
+# 蓝方：被控平台
+# ---------------------------------------------------------------------------
+platform BLUE1 M0_BLUE_AIRCRAFT
+   side blue
+   heading 0 deg
+end_platform
+
+# ---------------------------------------------------------------------------
+# 红方：位置参考目标
+# ---------------------------------------------------------------------------
+platform RED1 M0_RED_AIRCRAFT
+   side red
+   heading 180 deg
+end_platform
+
+# ---------------------------------------------------------------------------
+# 插件参数（M0 探针）
+# ---------------------------------------------------------------------------
+rl_bridge
+   step_interval 1.0 sec
+   platform      BLUE1
+   target        RED1
+   max_steps     15
+   terminate     true
+end_rl_bridge

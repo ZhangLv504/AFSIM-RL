@@ -1,0 +1,118 @@
+# ****************************************************************************
+# AFSIMRL M0.5 探针场景：传感器 / 航迹 / 武器
+#
+# 用途：验证 wsf_rl_bridge.dll 能
+#   1) 按名取到 WsfSensor 组件并 TurnOn / TurnOff；
+#   2) 从 WsfPlatform::GetMasterTrackList() 读到航迹（range/bearing）；
+#   3) 用 WsfWeapon::Fire(...) 向航迹发射显式武器。
+#
+# 传感器故意使用 WSF_GEOMETRIC_SENSOR：不含电磁/天线参数，确定性强，
+# 用于 M0 只验证 C++ API；M1 再换成 WSF_RADAR_SENSOR 真实模型。
+# ****************************************************************************
+
+file_path .
+
+end_time 30 sec
+multi_threading false
+random_seed 1
+
+# ---------------------------------------------------------------------------
+# 弹头效果（显式武器必需）
+# ---------------------------------------------------------------------------
+weapon_effects M0_EFFECT WSF_GRADUATED_LETHALITY
+   radius_and_pk 20 m 1.0
+end_weapon_effects
+
+# ---------------------------------------------------------------------------
+# 弹药平台（无制导，仅验证发射链路）
+# ---------------------------------------------------------------------------
+platform_type M0_MISSILE WSF_PLATFORM
+   mover WSF_KINEMATIC_MOVER
+   end_mover
+end_platform_type
+
+# ---------------------------------------------------------------------------
+# 蓝方机型：移动器 + 传感器 + 武器
+# ---------------------------------------------------------------------------
+platform_type M0_BLUE_AIRCRAFT WSF_PLATFORM
+   mover WSF_AIR_MOVER
+      update_interval 1.0 sec
+      route
+         position 39:00:00n 116:00:00e altitude 8000 m speed 250 m/s
+         position 40:00:00n 116:00:00e altitude 8000 m speed 250 m/s
+      end_route
+   end_mover
+
+   sensor probe_sensor WSF_GEOMETRIC_SENSOR
+      mode search
+         frame_time 1.0 s
+         maximum_range 200 km
+         azimuth_field_of_view   -180 degrees 180 degrees
+         elevation_field_of_view  -90 degrees  90 degrees
+         # 以下 report 项若不写，传感器不产生航迹
+         reports_range
+         reports_bearing
+         reports_elevation
+         reports_velocity
+         reports_side
+         reports_type
+      end_mode
+      on
+      ignore_same_side
+      # 关键：传感器不会直接写平台主航迹列表，必须 internal_link 到主航迹处理器
+      internal_link track_mgr
+   end_sensor
+
+   # 主航迹处理器：把传感器上报的航迹汇总到 WsfPlatform::GetMasterTrackList()
+   processor track_mgr WSF_TRACK_PROCESSOR
+      master_track_processor
+      update_interval    1.0 sec
+      report_interval    1.0 sec
+      purge_interval     60 sec
+      drop_after_inactive 30 sec
+   end_processor
+
+   weapon probe_weapon WSF_EXPLICIT_WEAPON
+      launched_platform_type M0_MISSILE
+      weapon_effects       M0_EFFECT
+      quantity             4
+   end_weapon
+end_platform_type
+
+# ---------------------------------------------------------------------------
+# 红方机型
+# ---------------------------------------------------------------------------
+platform_type M0_RED_AIRCRAFT WSF_PLATFORM
+   mover WSF_AIR_MOVER
+      update_interval 1.0 sec
+      route
+         position 39:40:00n 116:00:00e altitude 8000 m speed 250 m/s
+         position 38:40:00n 116:00:00e altitude 8000 m speed 250 m/s
+      end_route
+   end_mover
+end_platform_type
+
+platform BLUE1 M0_BLUE_AIRCRAFT
+   side blue
+   heading 0 deg
+end_platform
+
+platform RED1 M0_RED_AIRCRAFT
+   side red
+   heading 180 deg
+end_platform
+
+# ---------------------------------------------------------------------------
+# 插件参数
+# ---------------------------------------------------------------------------
+rl_bridge
+   step_interval   1.0 sec
+   platform        BLUE1
+   target          RED1
+   sensor          probe_sensor
+   weapon          probe_weapon
+   sensor_off_step 12
+   fire_step       8
+   max_steps       15
+   terminate       true
+end_rl_bridge
