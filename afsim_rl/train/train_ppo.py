@@ -27,6 +27,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-steps", type=int, default=120)
     parser.add_argument("--n-steps", type=int, default=128)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--resume", default="", help="从已有模型继续训练")
     parser.add_argument("--out", default="workspace/m2/ppo_l1")
     return parser.parse_args()
 
@@ -40,17 +41,20 @@ def main() -> int:
     env_fns = [make_env(scenario, args.max_steps, args.seed + worker) for worker in range(args.n_envs)]
     vec_env = SubprocVecEnv(env_fns)
     try:
-        model = MaskablePPO(
-            "MlpPolicy",
-            vec_env,
-            verbose=1,
-            seed=args.seed,
-            n_steps=max(16, args.n_steps),
-            batch_size=min(64, max(16, args.n_steps * args.n_envs)),
-            gamma=0.99,
-            ent_coef=0.01,
-            device="cpu",
-        )
+        if args.resume:
+            model = MaskablePPO.load(args.resume, env=vec_env, device="cpu")
+        else:
+            model = MaskablePPO(
+                "MlpPolicy",
+                vec_env,
+                verbose=1,
+                seed=args.seed,
+                n_steps=max(16, args.n_steps),
+                batch_size=min(64, max(16, args.n_steps * args.n_envs)),
+                gamma=0.99,
+                ent_coef=0.01,
+                device="cpu",
+            )
         model.learn(total_timesteps=args.total_steps)
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
