@@ -665,8 +665,8 @@ WsfEvent::EventDisposition SimulationExtension::OnStep(double aSimTime)
       }
    }
 
-   // ---- 对手简化规则（L1 占位）：有航迹且进入射程时按固定间隔发射 ----
-   if (!mData.mOpponentWeapon.empty())
+   // ---- 对手开火规则：L0 不开火；其余档位有航迹且进入射程时按固定间隔发射 ----
+   if ((!mData.mOpponentWeapon.empty()) && (mData.mOpponentMode != "l0"))
    {
       const std::string opponentName =
          mData.mOpponentPlatform.empty() ? mData.mTarget : mData.mOpponentPlatform;

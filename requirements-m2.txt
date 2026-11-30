@@ -1,0 +1,10 @@
+# M2 训练与推理依赖（CPU 版 torch，避免 CUDA 体积）
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0
+stable-baselines3==2.9.2
+sb3-contrib==2.9.2
+onnx==1.23.2
+onnxruntime==1.32.0
+gymnasium==1.2.2
+numpy==2.3.5
+pytest==9.0.1

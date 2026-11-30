@@ -35,8 +35,10 @@ class ScenarioRunManager:
         run_dir.mkdir()
 
         text = self.template_path.read_text(encoding="utf-8")
+        # AFSIM 要求 random_seed > 0；调用方用 0 表示“未指定种子”
+        seed_value = max(1, int(seed))
         text, seed_count = re.subn(
-            r"(?m)^\s*random_seed\s+\d+\s*$", f"random_seed {seed}", text, count=1
+            r"(?m)^\s*random_seed\s+\d+\s*$", f"random_seed {seed_value}", text, count=1
         )
         if seed_count != 1:
             raise ValueError(f"scenario template has no unique random_seed line: {self.template_path}")

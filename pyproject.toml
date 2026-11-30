@@ -14,6 +14,13 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest==9.0.1"]
+train = [
+  "torch==2.15.0",
+  "stable-baselines3==2.9.2",
+  "sb3-contrib==2.9.2",
+  "onnx==1.23.2",
+  "onnxruntime==1.32.0",
+]
 
 [tool.setuptools.packages.find]
 include = ["afsim_rl*"]
