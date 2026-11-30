@@ -5,10 +5,11 @@
     r_t = r_terminal + (γ·Φ(s_{t+1}) − Φ(s_t)) − c_ammo·fired_t − c_step
 
 - `terminated=True`（胜负/坠毁/越界）时强置 Φ(s_next)=0；
-- 正常时间截断由 `time_up=True` 传入，追加 `-15` 边界罚分并标记 `outcome="time_up"`；
+- 正常时间截断由 `time_up=True` 传入，追加 `-45` 边界罚分并标记 `outcome="time_up"`；
 - 势函数 `Φ = 2.5·track_quality + 1.5·angle_advantage + 1.0·energy_advantage
   + 2.0·threat_safety`，
-  裁剪到 `|Φ| <= 5`，避免 shaping 压过终局 ±100。
+  裁剪到 `|Φ| <= 5`，避免 shaping 压过终局 ±100；
+- 我方导弹首次高速逼近目标至压迫半径内触发 `WEAPON_PRESSURE`，一次性奖励 `+2.0`。
 """
 
 from __future__ import annotations
@@ -18,10 +19,11 @@ from dataclasses import dataclass
 from typing import Sequence
 
 GAMMA = 0.99
-C_AMMO = 0.5
-C_MISS = 0.5
+C_AMMO = 0.1
+C_MISS = 0.1
 C_STEP = 0.005
-C_TIME_UP = 15.0
+C_TIME_UP = 45.0
+R_WEAPON_PRESSURE = 2.0
 PHI_LIMIT = 5.0
 CONE_HALF_ANGLE = 50.0 * math.pi / 180.0
 THREAT_DANGER_RANGE_NORM = 0.30
@@ -103,7 +105,8 @@ class AirCombatReward:
             threat_range = min(1.0, max(0.0, float(observation[base + 1])))
             closure = min(1.0, max(0.0, float(observation[base + 4])))
             danger = max(0.0, 1.0 - (threat_range / THREAT_DANGER_RANGE_NORM))
-            danger_scores.append(danger * (0.5 + 0.5 * closure))
+            # 来袭弹已飞离（closure <= 0）时立即释放安全势能，强化规避成功后的正向 PBRS。
+            danger_scores.append(danger * closure)
         if danger_scores:
             threat_safety = -max(danger_scores)
 
@@ -121,15 +124,16 @@ class AirCombatReward:
         Args:
             observation: 36 维观测（与 ``protocol/obs_action_spec.json`` 对齐）。
             events: 本步原子事件，格式 ``时间|类型|详情``。
-            time_up: 是否因达到最大步数而截断；为真时追加 ``-15`` 并标记 ``time_up``。
+            time_up: 是否因达到最大步数而截断；为真时追加 ``-45`` 并标记 ``time_up``。
 
         Returns:
-            单步奖励结果，``components`` 记录 terminal/shaping/ammo/step 分解。
+            单步奖励结果，``components`` 记录 terminal/shaping/ammo/pressure/step 分解。
         """
         components = {
             "terminal": 0.0,
             "shaping": 0.0,
             "ammo": 0.0,
+            "pressure": 0.0,
             "step": -C_STEP,
         }
         terminated = False
@@ -142,6 +146,8 @@ class AirCombatReward:
             _, event_type, detail = parts
             if event_type == "FIRE" and detail.startswith(f"{self.ownship}_"):
                 components["ammo"] -= C_AMMO
+            elif event_type == "WEAPON_PRESSURE" and detail.startswith(f"{self.ownship}_"):
+                components["pressure"] += R_WEAPON_PRESSURE
             elif event_type == "WEAPON_HIT" and detail.startswith(f"{self.ownship}_"):
                 components["terminal"] += 5.0
             elif event_type == "WEAPON_MISSED" and detail.startswith(f"{self.ownship}_"):

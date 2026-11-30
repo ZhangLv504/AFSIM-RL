@@ -19,6 +19,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "JsonLite.hpp"
@@ -86,6 +87,9 @@ struct InputData
    double      mOpponentEvadeRange   = 15000.0; //!< L2 规避触发半径（米）
    std::string mOpponentEvadeStyle   = "notch";  //!< L2 规避样式：notch（垂直导弹方位）/ drag（背向）
    int         mMaxInFlight          = 2;         //!< 受控方允许的最大在飞弹数（课程可覆盖）
+   double      mFireMaxRange         = 40000.0;   //!< 蓝方发射掩码最大射程（米，spec v4）
+   double      mFireMaxOffBoresight  = 60.0 * cDEG; //!< 蓝方发射掩码最大离轴角（弧度，spec v4）
+   double      mWeaponPressureRange  = 8000.0;    //!< 我方导弹有效压迫触发半径（米，spec v4）
 };
 
 //! 观测/动作维度（与 protocol/obs_action_spec.json 对齐）
@@ -102,6 +106,7 @@ const double cCLOSURE_MAX_MPS    = 600.0;
 const double cTRACK_AGE_MAX_S    = 10.0;
 const double cEARTH_RADIUS_M     = 6378137.0;
 const double cBOUNDARY_SAFETY_M  = 30000.0; //!< 按 WSF_AIR_MOVER 每秒离散重下发的闭环结果校准
+const double cTRACK_FRESH_MAX_S  = 2.0;     //!< 新鲜航迹判定上限（秒）：超时禁止关雷达且禁止盲射
 
 double Clamp(double aValue, double aMin, double aMax)
 {
@@ -294,6 +299,7 @@ private:
    int                                                                                         mLastRadarOn = -1;
    bool                                                                                        mTerminal = false;
    std::string                                                                                 mTerminalReason;
+   std::unordered_set<std::string>                                                             mPressuredMissiles;
 };
 
 // ----------------------------------------------------------------------------
@@ -460,7 +466,7 @@ bool SimulationExtension::ConnectIfNeeded()
    hello.BeginObject();
    hello.Field("type", "HELLO");
    hello.Field("protocol_version", 1);
-   hello.Field("spec_version", 3);
+   hello.Field("spec_version", 4);
    hello.Field("afsim_version", "2.9.0");
    hello.Field("step_interval", mData.mStepInterval, 3);
    hello.Field("controlled_platform", mData.mPlatform.c_str());
@@ -734,6 +740,64 @@ WsfEvent::EventDisposition SimulationExtension::OnStep(double aSimTime)
                if (fireResult)
                {
                   mOpponentNextFireTime = aSimTime + mData.mOpponentFireInterval;
+               }
+            }
+         }
+      }
+   }
+
+   // ---- 我方导弹有效压迫检测：单枚导弹首次高速逼近目标至压迫半径内时记录一次 ----
+   if (!mTerminal && !mData.mWeaponName.empty() && (mData.mWeaponPressureRange > 0.0))
+   {
+      WsfPlatform* targetPtr = simulation.GetPlatformByName(WsfStringId(mData.mTarget.c_str()));
+      if (targetPtr != nullptr)
+      {
+         double tgtLat       = 0.0;
+         double tgtLon       = 0.0;
+         double tgtAlt       = 0.0;
+         double tgtVelWcs[3] = {0.0, 0.0, 0.0};
+         double tgtVelEnu[3] = {0.0, 0.0, 0.0};
+         targetPtr->GetLocationLLA(tgtLat, tgtLon, tgtAlt);
+         targetPtr->GetVelocityWCS(tgtVelWcs);
+         WcsVectorToEnu(tgtLat * cDEG, tgtLon * cDEG, tgtVelWcs, tgtVelEnu);
+
+         const std::string weaponPrefix = mData.mPlatform + "_" + mData.mWeaponName + "_";
+         for (size_t i = 0; i < simulation.GetPlatformCount(); ++i)
+         {
+            WsfPlatform* candPtr = simulation.GetPlatformEntry(i);
+            if ((candPtr == nullptr) || (candPtr == targetPtr))
+            {
+               continue;
+            }
+            const std::string candName = candPtr->GetName();
+            if ((candName.compare(0, weaponPrefix.size(), weaponPrefix) != 0) ||
+                (mPressuredMissiles.count(candName) > 0))
+            {
+               continue;
+            }
+            double candLat       = 0.0;
+            double candLon       = 0.0;
+            double candAlt       = 0.0;
+            double candVelWcs[3] = {0.0, 0.0, 0.0};
+            double candVelEnu[3] = {0.0, 0.0, 0.0};
+            candPtr->GetLocationLLA(candLat, candLon, candAlt);
+            candPtr->GetVelocityWCS(candVelWcs);
+            WcsVectorToEnu(tgtLat * cDEG, tgtLon * cDEG, candVelWcs, candVelEnu);
+
+            const double dEast  = (candLon - tgtLon) * cDEG * cEARTH_RADIUS_M * std::cos(tgtLat * cDEG);
+            const double dNorth = (candLat - tgtLat) * cDEG * cEARTH_RADIUS_M;
+            const double dAlt   = candAlt - tgtAlt;
+            const double dist   = std::sqrt((dEast * dEast) + (dNorth * dNorth) + (dAlt * dAlt));
+            if ((dist > 1.0) && (dist <= mData.mWeaponPressureRange))
+            {
+               const double closure =
+                  -((((candVelEnu[0] - tgtVelEnu[0]) * dEast) + ((candVelEnu[1] - tgtVelEnu[1]) * dNorth) +
+                     ((candVelEnu[2] - tgtVelEnu[2]) * dAlt)) /
+                    dist);
+               if (closure > 0.0)
+               {
+                  mPressuredMissiles.insert(candName);
+                  RecordEvent(aSimTime, "WEAPON_PRESSURE", candName + "->" + mData.mTarget);
                }
             }
          }
@@ -1344,6 +1408,15 @@ void SimulationExtension::BuildActionMask(int* aMask)
    {
       return;
    }
+   double lat        = 0.0;
+   double lon        = 0.0;
+   double alt        = 0.0;
+   double headingNED = 0.0;
+   double pitchNED   = 0.0;
+   double rollNED    = 0.0;
+   platformPtr->GetLocationLLA(lat, lon, alt);
+   platformPtr->GetOrientationNED(headingNED, pitchNED, rollNED);
+
    auto&          trackList = platformPtr->GetMasterTrackList();
    WsfLocalTrack* trackPtr  = FindTrackByTarget(trackList, mData.mTarget);
    WsfWeapon*     weaponPtr = mData.mWeaponName.empty()
@@ -1353,15 +1426,17 @@ void SimulationExtension::BuildActionMask(int* aMask)
    // 当前课程没有雷达暴露代价；没有新鲜目标航迹时关闭雷达只会造成永久失锁。
    // 航迹恢复更新后重新开放雷达开/关选择，为后续加入电磁对抗保留动作语义。
    const bool targetTrackFresh = (trackPtr != nullptr) &&
-                                 ((simulation.GetSimTime() - trackPtr->GetUpdateTime()) <= 2.0);
+                                 ((simulation.GetSimTime() - trackPtr->GetUpdateTime()) <= cTRACK_FRESH_MAX_S);
    if (!targetTrackFresh)
    {
       aMask[11] = 0; // radar_off
    }
 
-   bool fireAllowed = (trackPtr != nullptr) && trackPtr->RangeValid() &&
-                      (trackPtr->GetRange() <= cTRACK_RANGE_MAX_M) && (weaponPtr != nullptr) &&
-                      (weaponPtr->GetQuantityRemaining() > 0.0) && !weaponPtr->IsReloading();
+   // spec v4：禁止对过时航迹、超近距弹包线或大离轴角目标盲射占槽。
+   bool fireAllowed = targetTrackFresh && trackPtr->RangeValid() &&
+                      (trackPtr->GetRange() <= mData.mFireMaxRange) && trackPtr->BearingValid() &&
+                      (std::fabs(WrapPi(trackPtr->GetBearing() - headingNED)) <= mData.mFireMaxOffBoresight) &&
+                      (weaponPtr != nullptr) && (weaponPtr->GetQuantityRemaining() > 0.0) && !weaponPtr->IsReloading();
    if (fireAllowed)
    {
       const std::string weaponPrefix = mData.mPlatform + "_" + mData.mWeaponName + "_";
@@ -1384,14 +1459,6 @@ void SimulationExtension::BuildActionMask(int* aMask)
    aMask[14] = fireAllowed ? 1 : 0; // fire_1
 
    // ---- 边界向心投影掩码（设计文档 §5.3.1）----
-   double lat = 0.0;
-   double lon = 0.0;
-   double alt = 0.0;
-   double headingNED = 0.0;
-   double pitchNED   = 0.0;
-   double rollNED    = 0.0;
-   platformPtr->GetLocationLLA(lat, lon, alt);
-   platformPtr->GetOrientationNED(headingNED, pitchNED, rollNED);
 
    if (!mOriginSet)
    {
@@ -1717,6 +1784,18 @@ bool ScenarioExtension::ProcessInput(UtInput& aInput)
          else if (blockCommand == "max_in_flight")
          {
             aInput.ReadValue(mData.mMaxInFlight);
+         }
+         else if (blockCommand == "fire_max_range")
+         {
+            aInput.ReadValueOfType(mData.mFireMaxRange, UtInput::cLENGTH);
+         }
+         else if (blockCommand == "fire_max_off_boresight")
+         {
+            aInput.ReadValueOfType(mData.mFireMaxOffBoresight, UtInput::cANGLE);
+         }
+         else if (blockCommand == "weapon_pressure_range")
+         {
+            aInput.ReadValueOfType(mData.mWeaponPressureRange, UtInput::cLENGTH);
          }
          else if (blockCommand == "weapon")
          {

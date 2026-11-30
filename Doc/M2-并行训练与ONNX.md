@@ -193,3 +193,25 @@ ONNX 一致性（50 个随机样本）：
 1. **旧 100 局（79/86）作废为历史固定开局对照**，后续所有课程训练与基线比较均以 `design` 随机开局为准。
 2. **近距弹包线与 150 km 发射掩码错配**：当前模板导弹 `RL_SRM_IR_MISSILE` 最大飞行时间 120 s，而蓝方发射掩码上限为 150 km；在 45–95 km 随机开局下过早发射会把 2 枚在飞槽位占满 120 s，导致近距窗口无弹可射（`--fire-range-km 30` 减少无效发射后均值回报从 21.681 提升到 23.519）。
 3. **下一步**：在 `design` 随机开局下按 L0/L1 → L2 课程重新训练，并评审补全发射掩码（航迹新鲜度 `<= 2 s` 与离轴角/有效射程约束，同步升版 spec v4）。
+
+## 10. spec v4 发射包线掩码与奖励微调（2026-12-01）
+
+### 10.1 变更摘要
+
+- **插件与场景（spec v4）**：`RlBridgePlugin.cpp` 将 `HELLO.spec_version` 升为 `4`；`BuildActionMask()` 收紧 `fire_one(14)` 合法条件为「新鲜航迹 `<= 2 s` + 距离 `<= 40 km`（`fire_max_range`）+ 离轴角 `|ATA| <= 60°`（`fire_max_off_boresight`）」，与 `duel_1v1.txt` 同步配置；`OnStep()` 新增 `WEAPON_PRESSURE` 事件（我方导弹以正三维接近率首次进入目标 `8 km` 压迫半径时触发，每发至多一次）。
+- **奖励微调（`air_combat_reward.py`）**：`C_AMMO` / `C_MISS` 从 `-0.5 / -0.5` 调至 `-0.1 / -0.1`；`C_TIME_UP` 从 `-15` 加重到 `-45`；`WEAPON_PRESSURE` 给 `+2.0`（触发压迫但脱靶的净奖励 `+1.8`，未触发压迫脱靶 `-0.2`）；`threat_safety` 改用 `danger * closure`，来袭弹飞离时势能立即归零。
+- **协议与探针同步**：同步 `protocol/obs_action_spec.json` 与 `protocol/wire_protocol.md` 至 spec v4；将 `tools/check_m1_env.py` 原越界探针同步为 `run_boundary_shield_probe()`（兼容 30 km 边界盾与掩码投影，`projections=25`、`min_boundary_norm=0.353807`，全套探针通过）。
+
+### 10.2 真引擎验证与随机化规则基线（种子 40000–40019，20 局）
+
+- `verify_spec4.py`（`design` 档位）：验证 `> 40 km` 禁射、`<= 40 km` 且 `|ATA| <= 60°` / 新鲜航迹放行、`> 60°` 或过期禁射，以及 L0/L2 下 `WEAPON_PRESSURE` 每弹仅触发一次；近期 70 个运行目录 `mission.stderr.log` 全为 0 B。
+
+| 对手 / 策略 | `init_profile` | 胜/负/平 | 胜率 | Wilson 95% 下界 | `distinct_event_sequences` | 均值回报 | `blue_pressure_eps` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| L1 `notch` | `design` | 9 / 0 / 11 | 0.45 | 0.2582 | 17 | 21.615 | 9 |
+| L2 `notch` | `design` | 5 / 0 / 15 | 0.25 | 0.1119 | 17 | -8.564 | 9 |
+| L2 `pursuit` | `design` | 0 / 12 / 8 | 0.00 | 0.0000 | 20 | -78.711 | 16 |
+
+### 10.3 下一步
+
+在 `design` 随机开局 + spec v4 下按 **L0 → L1 → L2** 顺序重启课程训练，再用独立未见随机种子与 `spec4_rule_*` 基线对照。

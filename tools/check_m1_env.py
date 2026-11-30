@@ -59,25 +59,32 @@ def run_crash_recovery_probe() -> dict[str, object]:
         env.close()
 
 
-def run_boundary_terminal_probe() -> dict[str, object]:
-    env = AfsimAirCombatEnv(max_steps=400)
+def run_boundary_shield_probe() -> dict[str, object]:
+    """Verify that the 30 km boundary safety mask projects outbound headings back inside."""
+    env = AfsimAirCombatEnv(max_steps=260)
     try:
-        _, info = env.reset(seed=7)
+        obs, info = env.reset(seed=7)
         terminated = False
         truncated = False
         reward = 0.0
         steps = 0
+        projections = 0
+        min_boundary_norm = float(obs[35])
         while not (terminated or truncated):
-            _, reward, terminated, truncated, info = env.step(
+            obs, reward, terminated, truncated, info = env.step(
                 np.asarray([2, 1, 1, 1, 0], dtype=np.int64)
             )
             steps += 1
+            projections += int(bool(info.get("action_projected", False)))
+            min_boundary_norm = min(min_boundary_norm, float(obs[35]))
         return {
             "steps": steps,
             "reward": reward,
             "terminated": terminated,
             "truncated": truncated,
             "done_reason": info.get("done_reason"),
+            "projections": projections,
+            "min_boundary_norm": round(min_boundary_norm, 6),
             "events": info.get("events"),
         }
     finally:
@@ -88,19 +95,21 @@ def main() -> int:
     result = {
         "normal_episode": run_normal_episode(),
         "crash_recovery": run_crash_recovery_probe(),
-        "boundary_terminal": run_boundary_terminal_probe(),
+        "boundary_shield": run_boundary_shield_probe(),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     normal = result["normal_episode"]
     recovery = result["crash_recovery"]
-    boundary = result["boundary_terminal"]
+    boundary = result["boundary_shield"]
     assert normal["truncated"] is True
     assert normal["done_reason"] == "max_steps"
     assert recovery["truncated"] is True
     assert recovery["child_exit_code"] is not None
-    assert boundary["terminated"] is True
-    assert boundary["truncated"] is False
-    assert boundary["done_reason"] == "out_of_bounds"
+    assert boundary["projections"] > 0
+    assert boundary["terminated"] is False
+    assert boundary["truncated"] is True
+    assert boundary["done_reason"] == "max_steps"
+    assert boundary["min_boundary_norm"] > 0.0
     return 0
 
 

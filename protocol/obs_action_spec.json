@@ -1,5 +1,5 @@
 {
-  "spec_version": 3,
+  "spec_version": 4,
   "protocol_version": 1,
   "units": {
     "length": "m",
@@ -75,7 +75,7 @@
       "altitude": "默认全 1（引擎侧裁剪）",
       "speed": "默认全 1（引擎侧裁剪）",
       "radar": "target_platform 航迹缺失或超过 2 s 未更新时，radar_off(11)=0、强制重新开机捕获；航迹新鲜时开/关均可用",
-      "fire": "无有效 target_platform 航迹、超最大射程、无弹、装填中或在飞弹数达到场景 max_in_flight 时，fire_one(14)=0；fire_hold(13) 恒为 1"
+      "fire": "无新鲜 target_platform 航迹（> 2 s 未更新）、超发射最大射程（默认 40 km）、超最大离轴角（默认 |ATA| > 60°）、无弹、装填中或在飞弹数达到场景 max_in_flight 时，fire_one(14)=0；fire_hold(13) 恒为 1"
     }
   },
   "constants": {
@@ -83,6 +83,7 @@
     "ALT_MAX_M": 14000,
     "SPEED_MAX_MPS": 420,
     "TRACK_RANGE_MAX_KM": 150,
+    "TRACK_FRESH_MAX_S": 2,
     "DELTA_ALT_MAX_M": 10000,
     "CLOSURE_MAX_MPS": 600,
     "TRACK_AGE_MAX_S": 10,
@@ -90,6 +91,9 @@
     "THREAT_RANGE_MAX_KM": 100,
     "BOUNDARY_MAX_KM": 75,
     "BOUNDARY_SAFETY_KM": 30,
+    "FIRE_MAX_RANGE_KM": 40,
+    "FIRE_MAX_OFF_BORESIGHT_DEG": 60,
+    "WEAPON_PRESSURE_RANGE_KM": 8,
     "MAX_IN_FLIGHT_DEFAULT": 2,
     "L2_MAX_IN_FLIGHT": 2
   }

@@ -381,6 +381,9 @@ rl_bridge
    opponent_fire_range  60 km
    # L2 允许 2 枚在飞；威胁塑形与边界盾负责生存，双发窗口保留可行进攻机会。
    max_in_flight 2
+   fire_max_range         40 km
+   fire_max_off_boresight 60 deg
+   weapon_pressure_range   8 km
    max_steps     300
    terminate     true
 end_rl_bridge

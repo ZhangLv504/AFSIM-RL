@@ -19,8 +19,8 @@ def test_win_and_ammo_cost_are_attributed() -> None:
         [0.0] * 36,
         ["3.000|FIRE|BLUE1_probe_weapon_1->RED1", "4.000|KILL|RED1"],
     )
-    # terminal +100，ammo -0.5，step -0.005；terminated 时 Φ_next=0、Φ_prev=0
-    assert result.total == pytest.approx(99.495, abs=1e-6)
+    # terminal +100，ammo -0.1，step -0.005；terminated 时 Φ_next=0、Φ_prev=0
+    assert result.total == pytest.approx(99.895, abs=1e-6)
     assert result.terminated
     assert result.outcome == "win"
 
@@ -34,7 +34,7 @@ def test_crash_is_terminal_loss() -> None:
 
 def test_time_up_penalty_and_outcome() -> None:
     result = AirCombatReward("BLUE1", "RED1").calculate([0.0] * 36, [], time_up=True)
-    assert result.total == pytest.approx(-15.005, abs=1e-6)
+    assert result.total == pytest.approx(-45.005, abs=1e-6)
     assert not result.terminated
     assert result.outcome == "time_up"
 
@@ -121,7 +121,8 @@ def test_second_inbound_threat_is_not_hidden_by_outbound_nearest_threat() -> Non
     with_second = AirCombatReward.potential(obs)
     obs[29] = 0.0
     nearest_only = AirCombatReward.potential(obs)
-    assert with_second < nearest_only < 0.0
+    assert with_second < 0.0
+    assert nearest_only == 0.0
 
 
 def _lost_track_memory(age: float, range_norm: float = 0.2) -> list[float]:
@@ -161,3 +162,35 @@ def test_memory_does_not_promote_track_has() -> None:
     obs = _lost_track_memory(0.2)
     AirCombatReward.potential(obs)
     assert obs[14] == 0.0
+
+
+def test_outbound_threat_has_zero_danger() -> None:
+    obs = [0.0] * 36
+    obs[24] = 1.0
+    obs[25] = 0.05
+    obs[28] = -0.5
+    assert AirCombatReward.potential(obs) == 0.0
+
+
+def test_weapon_pressure_event_rewards_ownship_only() -> None:
+    reward = AirCombatReward("BLUE1", "RED1")
+    result = reward.calculate(
+        [0.0] * 36,
+        ["12.000|WEAPON_PRESSURE|BLUE1_aam_1->RED1", "12.000|WEAPON_PRESSURE|RED1_aam_1->BLUE1"],
+    )
+    assert result.components["pressure"] == pytest.approx(2.0, abs=1e-6)
+    assert result.total == pytest.approx(1.995, abs=1e-6)
+
+
+def test_missed_shot_with_pressure_is_net_positive_without_pressure_is_net_negative() -> None:
+    reward_pressured = AirCombatReward("BLUE1", "RED1")
+    r1 = reward_pressured.calculate([0.0] * 36, ["1.000|FIRE|BLUE1_aam_1->RED1"])
+    r2 = reward_pressured.calculate([0.0] * 36, ["10.000|WEAPON_PRESSURE|BLUE1_aam_1->RED1"])
+    r3 = reward_pressured.calculate([0.0] * 36, ["20.000|WEAPON_MISSED|BLUE1_aam_1->RED1"])
+    net_pressured = r1.components["ammo"] + r1.components["pressure"] + r2.components["pressure"] + r3.components["ammo"]
+    assert net_pressured == pytest.approx(1.8, abs=1e-6)
+
+    reward_blind = AirCombatReward("BLUE1", "RED1")
+    b1 = reward_blind.calculate([0.0] * 36, ["1.000|FIRE|BLUE1_aam_1->RED1"])
+    b2 = reward_blind.calculate([0.0] * 36, ["20.000|WEAPON_MISSED|BLUE1_aam_1->RED1"])
+    assert (b1.components["ammo"] + b2.components["ammo"]) == pytest.approx(-0.2, abs=1e-6)
