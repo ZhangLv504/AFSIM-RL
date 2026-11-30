@@ -87,7 +87,7 @@ struct InputData
    double      mOpponentEvadeRange   = 15000.0; //!< L2 规避触发半径（米）
    std::string mOpponentEvadeStyle   = "notch";  //!< L2 规避样式：notch（垂直导弹方位）/ drag（背向）
    int         mMaxInFlight          = 2;         //!< 受控方允许的最大在飞弹数（课程可覆盖）
-   double      mFireMaxRange         = 40000.0;   //!< 蓝方发射掩码最大射程（米，spec v4）
+   double      mFireMaxRange         = 60000.0;   //!< 蓝方发射掩码最大射程（米，spec v4）
    double      mFireMaxOffBoresight  = 60.0 * cDEG; //!< 蓝方发射掩码最大离轴角（弧度，spec v4）
    double      mWeaponPressureRange  = 8000.0;    //!< 我方导弹有效压迫触发半径（米，spec v4）
 };
@@ -300,6 +300,7 @@ private:
    bool                                                                                        mTerminal = false;
    std::string                                                                                 mTerminalReason;
    std::unordered_set<std::string>                                                             mPressuredMissiles;
+   int                                                                                         mBoundaryTurnDir = 0; //!< 边界盾锁存方向（-1 左转 / +1 右转 / 0 未锁存）
 };
 
 // ----------------------------------------------------------------------------
@@ -1473,6 +1474,7 @@ void SimulationExtension::BuildActionMask(int* aMask)
 
    if (boundaryDist >= cBOUNDARY_SAFETY_M)
    {
+      mBoundaryTurnDir = 0;
       return; // 安全带之外：5 个航向档位全部可用
    }
 
@@ -1481,6 +1483,7 @@ void SimulationExtension::BuildActionMask(int* aMask)
    const double norm          = std::sqrt((toCenterEast * toCenterEast) + (toCenterNorth * toCenterNorth));
    if (norm < 1.0)
    {
+      mBoundaryTurnDir = 0;
       return; // 已在战场中心，无需限制
    }
    const double unitEast  = toCenterEast / norm;
@@ -1492,25 +1495,22 @@ void SimulationExtension::BuildActionMask(int* aMask)
    const double currentProjection = projection(headingNED);
    if (currentProjection >= 0.0)
    {
+      mBoundaryTurnDir = 0;
       return; // 正在朝战场内部飞
    }
 
-   static const double cHEADING_DELTA_DEG[5] = {-45.0, -15.0, 0.0, 15.0, 45.0};
-   double              projections[5];
-   double              gMax = -2.0;
-   for (int i = 0; i < 5; ++i)
+   // WSF_AIR_MOVER 转向有 1 步滞后；几乎垂直冲向边界时每步重选可能在 ±45° 之间左右震荡出界。
+   // 一旦进入安全带且向外飞，锁存初次选定的极端回转方向，直到航向转回战场内部再解除。
+   if (mBoundaryTurnDir == 0)
    {
-      projections[i] = projection(headingNED + (cHEADING_DELTA_DEG[i] * cDEG));
-      gMax           = std::max(gMax, projections[i]);
+      const double leftProj  = projection(headingNED - (45.0 * cDEG));
+      const double rightProj = projection(headingNED + (45.0 * cDEG));
+      mBoundaryTurnDir       = (leftProj >= rightProj) ? -1 : 1;
    }
+   const int keepIdx = (mBoundaryTurnDir < 0) ? 0 : 4;
    for (int i = 0; i < 5; ++i)
    {
-      // 进入安全带且仍向外飞时，只允许向心投影最大的档位。
-      // 若继续保留“略有改善”甚至保持当前航向的动作，有限转弯率仍可能来不及阻止越界。
-      if (projections[i] < (gMax - 1.0e-6))
-      {
-         aMask[i] = 0;
-      }
+      aMask[i] = (i == keepIdx) ? 1 : 0;
    }
 }
 

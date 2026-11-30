@@ -100,5 +100,6 @@ v2 中 `track_has=0` 时索引 14–23 全为零；v3 起改为：
 
 ### 5.2 spec v4：发射包线掩码与有效压迫事件
 
-- **发射掩码收紧**：`fire_one(14)` 除要求存在真实航迹、余弹与在飞弹数未达上限外，还要求目标航迹新鲜（`sim_time - GetUpdateTime() <= 2 s`）、距离 `<= fire_max_range`（默认 `40 km`）、且目标离轴角 `|ATA| <= fire_max_off_boresight`（默认 `60°`），防止对过时航迹或包线外目标盲射占槽；
+- **发射掩码收紧**：`fire_one(14)` 除要求存在真实航迹、余弹与在飞弹数未达上限外，还要求目标航迹新鲜（`sim_time - GetUpdateTime() <= 2 s`）、距离 `<= fire_max_range`（默认 `60 km`）、且目标离轴角 `|ATA| <= fire_max_off_boresight`（默认 `60°`），防止对过时航迹或包线外目标盲射占槽；
+- **边界盾方向锁存**：进入 30 km 安全带且继续向外飞时锁存初次选定的 ±45° 极端回转方向直至航向转回战场内部，避免因 `WSF_AIR_MOVER` 1 步滞后而在边界附近左右震荡越界；
 - **有效压迫原子事件**：新增 `WEAPON_PRESSURE`（格式 `<time>|WEAPON_PRESSURE|<missile>-><target>`）。当我方在飞导弹以正接近率首次进入目标三维压迫半径 `weapon_pressure_range`（默认 `8 km`）时触发，且每发导弹至多记录一次，防止刷分。

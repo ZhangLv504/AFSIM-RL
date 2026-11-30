@@ -155,15 +155,16 @@ sensor RL_RWR WSF_ESM_SENSOR
 end_sensor
 
 aero RL_SRM_AERO WSF_AERO
-   mach_and_cd 0.0 1.35
-   mach_and_cd 0.8 1.35
-   mach_and_cd 1.0 1.85
-   mach_and_cd 1.2 2.0
-   mach_and_cd 1.5 1.8
-   mach_and_cd 2.0 1.65
-   mach_and_cd 3.0 1.2
-   mach_and_cd 4.0 1.0
-   reference_area 0.13635 ft2
+   # 按 7 英寸细长体超音速中距空空弹公开气动量级校准（标识符保留以兼容既有场景引用）
+   mach_and_cd 0.0 0.35
+   mach_and_cd 0.8 0.35
+   mach_and_cd 1.0 0.65
+   mach_and_cd 1.2 0.60
+   mach_and_cd 1.5 0.45
+   mach_and_cd 2.0 0.35
+   mach_and_cd 3.0 0.28
+   mach_and_cd 4.0 0.24
+   reference_area 0.267 ft2
    cl_max 10.0
    aspect_ratio 17.7
    oswalds_factor 0.9
@@ -225,11 +226,12 @@ platform_type RL_SRM_IR_MISSILE WSF_PLATFORM
    radar_signature    RL_SRM_RADAR_SIGNATURE
 
    mover WSF_GUIDED_MOVER
-      total_mass       188.0 lbm
-      fuel_mass         61.0 lbm
-      specific_impulse 222.0 sec
-      thrust          2700.0 lbf
-      thrust_duration    5.1 sec
+      # 按公开中距空空弹质量/推力/比冲量级校准（适配 45–95 km 开局）
+      total_mass       335.0 lbm
+      fuel_mass        115.0 lbm
+      specific_impulse 250.0 sec
+      thrust          3200.0 lbf
+      thrust_duration    9.0 sec
       update_interval    0.1 sec
       aero RL_SRM_AERO
    end_mover
@@ -381,7 +383,7 @@ rl_bridge
    opponent_fire_range  60 km
    # L2 允许 2 枚在飞；威胁塑形与边界盾负责生存，双发窗口保留可行进攻机会。
    max_in_flight 2
-   fire_max_range         40 km
+   fire_max_range         60 km
    fire_max_off_boresight 60 deg
    weapon_pressure_range   8 km
    max_steps     300

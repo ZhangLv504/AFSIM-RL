@@ -16,7 +16,7 @@ from pathlib import Path
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.utils import get_schedule_fn
-from stable_baselines3.common.vec_env import SubprocVecEnv
+from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
 from afsim_rl.scenario import SUPPORTED_INIT_PROFILES
 from afsim_rl.train.make_env import DEFAULT_INIT_PROFILE, make_env, prepare_scenario
@@ -57,7 +57,7 @@ def main() -> int:
     env_fns = [
         make_env(scenario, args.max_steps, args.seed + worker, args.init_profile) for worker in range(args.n_envs)
     ]
-    vec_env = SubprocVecEnv(env_fns)
+    vec_env = VecMonitor(SubprocVecEnv(env_fns))
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     try:

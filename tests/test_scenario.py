@@ -18,7 +18,7 @@ def test_l2_scenario_uses_verified_eight_kilometre_evade_window() -> None:
     assert "opponent_mode       l2" in text
     assert "opponent_evade_range 8 km" in text
     assert "max_in_flight 2" in text
-    assert "fire_max_range         40 km" in text
+    assert "fire_max_range         60 km" in text
     assert "fire_max_off_boresight 60 deg" in text
     assert "weapon_pressure_range   8 km" in text
     assert "radius_and_pk 10.0 m 1.0" in text
