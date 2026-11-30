@@ -169,8 +169,10 @@ class AfsimAirCombatEnv(gym.Env[np.ndarray, np.ndarray]):
             return self._last_observation.copy(), 0.0, False, True, info
 
         observation = np.asarray(next_message["obs"], dtype=np.float32)
-        reward_result = self._reward.calculate(observation, next_message.get("events", []))
         engine_done = bool(next_message.get("done", False))
+        reward_result = self._reward.calculate(
+            observation, next_message.get("events", []), time_up=engine_done
+        )
         terminated = reward_result.terminated
         truncated = engine_done and not terminated
         done_reason = str(next_message.get("done_reason", ""))
