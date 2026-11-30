@@ -82,6 +82,7 @@ struct InputData
    std::string mOpponentWeapon       = "";      //!< 对手武器组件名（空表示对手不开火）
    double      mOpponentFireRange    = 60000.0; //!< 对手开火距离（米）
    double      mOpponentFireInterval = 5.0;     //!< 对手连发间隔（秒）
+   std::string mOpponentMode         = "";      //!< 对手行为档位："" 仅按距离发射，"l1" 追踪迎头 + 发射
 };
 
 //! 观测/动作维度（与 protocol/obs_action_spec.json 对齐）
@@ -553,6 +554,42 @@ WsfEvent::EventDisposition SimulationExtension::OnStep(double aSimTime)
          if ((std::fabs(east) > cBATTLEFIELD_HALF_M) || (std::fabs(north) > cBATTLEFIELD_HALF_M))
          {
             SetTerminalEvent(aSimTime, "OUT_OF_BOUNDS", mData.mPlatform, "out_of_bounds");
+         }
+      }
+   }
+
+   // ---- 对手行为档位 L1：雷达已开机，有航迹时朝受控平台转向，保持迎头追踪 ----
+   if (mData.mOpponentMode == "l1")
+   {
+      const std::string l1Name =
+         mData.mOpponentPlatform.empty() ? mData.mTarget : mData.mOpponentPlatform;
+      WsfPlatform* l1OpponentPtr = simulation.GetPlatformByName(WsfStringId(l1Name.c_str()));
+      WsfPlatform* l1TargetPtr   = simulation.GetPlatformByName(WsfStringId(mData.mPlatform.c_str()));
+      if ((l1OpponentPtr != nullptr) && (l1TargetPtr != nullptr) &&
+          (l1OpponentPtr->GetMasterTrackList().GetTrackCount() > 0))
+      {
+         WsfMover* l1MoverPtr = l1OpponentPtr->GetMover();
+         if (l1MoverPtr != nullptr)
+         {
+            double oppLat = 0.0;
+            double oppLon = 0.0;
+            double oppAlt = 0.0;
+            double tgtLat = 0.0;
+            double tgtLon = 0.0;
+            double tgtAlt = 0.0;
+            l1OpponentPtr->GetLocationLLA(oppLat, oppLon, oppAlt);
+            l1TargetPtr->GetLocationLLA(tgtLat, tgtLon, tgtAlt);
+            const double dEast  = (tgtLon - oppLon) * cDEG * cEARTH_RADIUS_M * std::cos(oppLat * cDEG);
+            const double dNorth = (tgtLat - oppLat) * cDEG * cEARTH_RADIUS_M;
+            if ((std::fabs(dEast) > 1.0) || (std::fabs(dNorth) > 1.0))
+            {
+               const double headingRad = std::atan2(dEast, dNorth);
+               l1MoverPtr->TurnToHeading(aSimTime, headingRad, 20.0, WsfPath::cTURN_DIR_SHORTEST);
+               if ((mStepIndex % 10) == 0)
+               {
+                  std::cout << "[rl_bridge] L1 track: turn to " << (headingRad / cDEG) << " deg\n";
+               }
+            }
          }
       }
    }
@@ -1405,6 +1442,10 @@ bool ScenarioExtension::ProcessInput(UtInput& aInput)
          else if (blockCommand == "opponent_fire_interval")
          {
             aInput.ReadValueOfType(mData.mOpponentFireInterval, UtInput::cTIME);
+         }
+         else if (blockCommand == "opponent_mode")
+         {
+            aInput.ReadValue(mData.mOpponentMode);
          }
          else if (blockCommand == "weapon")
          {

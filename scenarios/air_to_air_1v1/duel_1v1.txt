@@ -352,6 +352,7 @@ rl_bridge
    weapon        aam
    opponent_platform   RED1
    opponent_weapon     aam
+   opponent_mode       l1
    opponent_fire_range 60 km
    max_steps     300
    terminate     true
