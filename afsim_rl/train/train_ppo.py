@@ -14,6 +14,8 @@ import argparse
 from pathlib import Path
 
 from sb3_contrib import MaskablePPO
+from stable_baselines3.common.callbacks import CheckpointCallback
+from stable_baselines3.common.utils import get_schedule_fn
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
 from afsim_rl.train.make_env import make_env, prepare_scenario
@@ -24,9 +26,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--opponent", default="l1", choices=["l0", "l1", "l2"])
     parser.add_argument("--n-envs", type=int, default=2)
     parser.add_argument("--total-steps", type=int, default=2048)
-    parser.add_argument("--max-steps", type=int, default=120)
+    parser.add_argument("--max-steps", type=int, default=300)
     parser.add_argument("--n-steps", type=int, default=128)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--ent-coef", type=float, default=0.01)
+    parser.add_argument("--checkpoint-every", type=int, default=0, help="每 N 个环境步保存检查点；0 表示关闭")
     parser.add_argument("--resume", default="", help="从已有模型继续训练")
     parser.add_argument("--out", default="workspace/m2/ppo_l1")
     return parser.parse_args()
@@ -36,13 +41,26 @@ def main() -> int:
     args = parse_args()
     if args.n_envs <= 0:
         raise ValueError("--n-envs must be positive")
+    if args.learning_rate <= 0.0:
+        raise ValueError("--learning-rate must be positive")
+    if args.ent_coef < 0.0:
+        raise ValueError("--ent-coef must be non-negative")
 
     scenario = prepare_scenario(args.opponent)
     env_fns = [make_env(scenario, args.max_steps, args.seed + worker) for worker in range(args.n_envs)]
     vec_env = SubprocVecEnv(env_fns)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     try:
         if args.resume:
             model = MaskablePPO.load(args.resume, env=vec_env, device="cpu")
+            # 续训必须显式覆盖保存模型中的优化超参数，避免课程切换时以过大学习率
+            # 灾难性遗忘已经通过验证的安全策略。
+            model.learning_rate = args.learning_rate
+            model.lr_schedule = get_schedule_fn(args.learning_rate)
+            for param_group in model.policy.optimizer.param_groups:
+                param_group["lr"] = args.learning_rate
+            model.ent_coef = args.ent_coef
         else:
             model = MaskablePPO(
                 "MlpPolicy",
@@ -52,12 +70,18 @@ def main() -> int:
                 n_steps=max(16, args.n_steps),
                 batch_size=min(64, max(16, args.n_steps * args.n_envs)),
                 gamma=0.99,
-                ent_coef=0.01,
+                learning_rate=args.learning_rate,
+                ent_coef=args.ent_coef,
                 device="cpu",
             )
-        model.learn(total_timesteps=args.total_steps)
-        out = Path(args.out)
-        out.parent.mkdir(parents=True, exist_ok=True)
+        callback = None
+        if args.checkpoint_every > 0:
+            callback = CheckpointCallback(
+                save_freq=max(1, args.checkpoint_every // args.n_envs),
+                save_path=str(out.parent),
+                name_prefix=f"{out.name}_checkpoint",
+            )
+        model.learn(total_timesteps=args.total_steps, callback=callback)
         model.save(str(out))
         print(f"saved model: {out}.zip")
         print(f"scenario: {scenario}")

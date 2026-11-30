@@ -61,3 +61,103 @@ def test_potential_bounded() -> None:
     assert -5.0 <= phi <= 5.0
     assert phi > 0.0
     assert math.isfinite(phi)
+
+
+def test_stale_target_track_loses_offensive_potential() -> None:
+    fresh = [0.0] * 36
+    fresh[14] = 1.0
+    fresh[17] = 1.0
+    stale = fresh.copy()
+    stale[23] = 1.0
+    assert AirCombatReward.potential(fresh) > 0.0
+    assert AirCombatReward.potential(stale) == 0.0
+
+
+def test_approaching_threat_reduces_potential() -> None:
+    far = [0.0] * 36
+    far[24] = 1.0
+    far[25] = 0.25
+    far[28] = 0.5
+    close = far.copy()
+    close[25] = 0.05
+    close[28] = 1.0
+    assert AirCombatReward.potential(close) < AirCombatReward.potential(far) < 0.0
+
+
+def test_opening_threat_range_earns_positive_pbrs() -> None:
+    reward = AirCombatReward("BLUE1", "RED1")
+    close = [0.0] * 36
+    close[24] = 1.0
+    close[25] = 0.05
+    close[28] = 1.0
+    reward.calculate(close, [])
+
+    outbound = close.copy()
+    outbound[25] = 0.20
+    outbound[28] = -0.5
+    result = reward.calculate(outbound, [])
+    assert result.components["shaping"] > 0.0
+
+
+def test_defeating_threat_earns_positive_pbrs_even_without_target_track() -> None:
+    reward = AirCombatReward("BLUE1", "RED1")
+    threatened = [0.0] * 36
+    threatened[24] = 1.0
+    threatened[25] = 0.05
+    threatened[28] = 1.0
+    reward.calculate(threatened, [])
+    result = reward.calculate([0.0] * 36, [])
+    assert result.components["shaping"] > 0.0
+
+
+def test_second_inbound_threat_is_not_hidden_by_outbound_nearest_threat() -> None:
+    obs = [0.0] * 36
+    obs[24] = 1.0
+    obs[25] = 0.02
+    obs[28] = -1.0
+    obs[29] = 1.0
+    obs[30] = 0.05
+    obs[33] = 1.0
+    with_second = AirCombatReward.potential(obs)
+    obs[29] = 0.0
+    nearest_only = AirCombatReward.potential(obs)
+    assert with_second < nearest_only < 0.0
+
+
+def _lost_track_memory(age: float, range_norm: float = 0.2) -> list[float]:
+    """构造丢锁但仍在 10 秒记忆窗口内的观测：track_has=0，15–23 为外推值。"""
+    obs = [0.0] * 36
+    obs[14] = 0.0
+    obs[15] = range_norm
+    obs[16] = 0.0
+    obs[17] = 1.0
+    obs[23] = age
+    return obs
+
+
+def test_lost_track_memory_potential_decays_with_age() -> None:
+    fresh_memory = AirCombatReward.potential(_lost_track_memory(0.1))
+    mid_memory = AirCombatReward.potential(_lost_track_memory(0.5))
+    old_memory = AirCombatReward.potential(_lost_track_memory(0.9))
+    assert fresh_memory > mid_memory > old_memory > 0.0
+
+
+def test_recapture_after_loss_earns_positive_pbrs() -> None:
+    reward = AirCombatReward("BLUE1", "RED1")
+    reward.calculate(_lost_track_memory(0.8), [])
+    recaptured = _lost_track_memory(0.0)
+    recaptured[14] = 1.0
+    result = reward.calculate(recaptured, [])
+    assert result.components["shaping"] > 0.0
+
+
+def test_never_tracked_observation_has_zero_potential() -> None:
+    # 从未捕获过目标时 15–23 全零，不能被当成"新鲜记忆"而凭空产生进攻势能。
+    assert AirCombatReward.potential([0.0] * 36) == 0.0
+
+
+def test_memory_does_not_promote_track_has() -> None:
+    # 记忆只作为奖励输入，奖励侧不得把它改写成真实航迹（发射合法性只由插件掩码决定）。
+    obs = _lost_track_memory(0.2)
+    AirCombatReward.potential(obs)
+    assert obs[14] == 0.0

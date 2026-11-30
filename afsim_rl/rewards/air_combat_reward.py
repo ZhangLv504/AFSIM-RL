@@ -6,7 +6,8 @@
 
 - `terminated=True`（胜负/坠毁/越界）时强置 Φ(s_next)=0；
 - 正常时间截断由 `time_up=True` 传入，追加 `-15` 边界罚分并标记 `outcome="time_up"`；
-- 势函数 `Φ = 2.5·track_quality + 1.5·angle_advantage + 1.0·energy_advantage`，
+- 势函数 `Φ = 2.5·track_quality + 1.5·angle_advantage + 1.0·energy_advantage
+  + 2.0·threat_safety`，
   裁剪到 `|Φ| <= 5`，避免 shaping 压过终局 ±100。
 """
 
@@ -23,6 +24,8 @@ C_STEP = 0.005
 C_TIME_UP = 15.0
 PHI_LIMIT = 5.0
 CONE_HALF_ANGLE = 50.0 * math.pi / 180.0
+THREAT_DANGER_RANGE_NORM = 0.30
+THREAT_SAFETY_WEIGHT = 2.0
 
 
 @dataclass(frozen=True)
@@ -47,25 +50,64 @@ class AirCombatReward:
 
     @staticmethod
     def potential(observation: Sequence[float]) -> float:
-        """按设计文档 §6.2 计算有界势函数 Φ(s)。"""
+        """按设计文档 §6.2 计算有界势函数 Φ(s)。
+
+        插件在丢锁后 10 秒内仍按最后航迹外推并填写索引 15–23，此时 ``track_has=0``。
+        该窗口继续按新鲜度衰减计算进攻势能，策略才有动机重新捕获；从未捕获过目标
+        时这些索引保持全零，方向分量判据保证不会凭空产生势能。势函数只影响奖励，
+        不改变任何动作的合法性（发射掩码仍要求真实航迹）。
+        """
         has_track = len(observation) > 14 and observation[14] > 0.5
-        if not has_track:
-            return 0.0
+        track_age = 1.0
+        track_usable = has_track
+        if len(observation) > 23:
+            track_age = min(1.0, max(0.0, float(observation[23])))
+            if not has_track:
+                # 丢锁记忆没有显式标志位：以外推后的视线方向分量为非零来识别。
+                # 从未捕获过目标时索引 16/17 恒为 0，因此不会被误判为存在记忆。
+                has_direction = (abs(float(observation[16])) + abs(float(observation[17]))) > 1e-6
+                track_usable = has_direction and track_age < 1.0
+        offensive = 0.0
+        if track_usable:
+            range_norm = min(1.0, max(0.0, float(observation[15])))
+            ata = math.atan2(float(observation[16]), float(observation[17]))
+            abs_ata = abs(ata)
+            if abs_ata <= CONE_HALF_ANGLE:
+                g_cone = 1.0
+            else:
+                g_cone = max(0.0, 1.0 - (abs_ata - CONE_HALF_ANGLE) / (math.pi - CONE_HALF_ANGLE))
 
-        range_norm = min(1.0, max(0.0, float(observation[15])))
-        ata = math.atan2(float(observation[16]), float(observation[17]))
-        abs_ata = abs(ata)
-        if abs_ata <= CONE_HALF_ANGLE:
-            g_cone = 1.0
-        else:
-            g_cone = max(0.0, 1.0 - (abs_ata - CONE_HALF_ANGLE) / (math.pi - CONE_HALF_ANGLE))
+            freshness = 1.0 - track_age
+            track_quality = (1.0 - range_norm) * (0.5 + 0.5 * g_cone)
+            angle_advantage = g_cone
+            energy_advantage = max(
+                -0.5, min(0.5, (float(observation[2]) + float(observation[3])) / 2.0 - 0.5)
+            )
+            # 航迹变陈旧时逐步撤销进攻势能，促使策略保持雷达更新；否则关雷达后
+            # 仍可长期享受完整 shaping，直到航迹最终消失才收到一次性惩罚。
+            offensive = freshness * (
+                (2.5 * track_quality) + (1.5 * angle_advantage) + (1.0 * energy_advantage)
+            )
 
-        track_quality = (1.0 - range_norm) * (0.5 + 0.5 * g_cone)
-        angle_advantage = g_cone
-        energy_advantage = max(
-            -0.5, min(0.5, (float(observation[2]) + float(observation[3])) / 2.0 - 0.5)
-        )
-        phi = (2.5 * track_quality) + (1.5 * angle_advantage) + (1.0 * energy_advantage)
+        # Threat slots are sorted by range in the bridge.  Encode the most
+        # dangerous of the two as a negative potential: an approaching missile
+        # makes Φ smaller, while opening the range, forcing it outbound, or
+        # defeating it yields a positive PBRS difference.  Inspecting both
+        # slots prevents a nearby outbound missile from hiding a farther inbound
+        # missile.  This remains valid when the opponent radar track is lost.
+        threat_safety = 0.0
+        danger_scores: list[float] = []
+        for base in (24, 29):
+            if len(observation) <= base + 4 or observation[base] <= 0.5:
+                continue
+            threat_range = min(1.0, max(0.0, float(observation[base + 1])))
+            closure = min(1.0, max(0.0, float(observation[base + 4])))
+            danger = max(0.0, 1.0 - (threat_range / THREAT_DANGER_RANGE_NORM))
+            danger_scores.append(danger * (0.5 + 0.5 * closure))
+        if danger_scores:
+            threat_safety = -max(danger_scores)
+
+        phi = offensive + (THREAT_SAFETY_WEIGHT * threat_safety)
         return max(-PHI_LIMIT, min(PHI_LIMIT, phi))
 
     def calculate(

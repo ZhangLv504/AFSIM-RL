@@ -62,6 +62,14 @@ antenna_pattern RL_ESM_ANTENNA
 
 # 真实机载搜索雷达（X 波段）；1 m^2 目标探测距离 100 km。
 sensor RL_SEARCH_RADAR WSF_RADAR_SENSOR
+   # 电子扫描机载雷达：天线座可转（slew）与波束电扫（electronic_beam_steering）
+   # 叠加后可在 notch 侧向机动时不依赖机头指向重新照射目标。
+   # 扫描角仍保持 ±60°，不放大物理包线；依据官方 demos/air_to_air/sensors/radar/aesa.txt。
+   # 电子扫描机载雷达：天线座可转 ±60°（与官方 aesa demo 一致），叠加波束
+   # 电扫 ±60° 后可在 notch 时覆盖约 ±120°；扫描包线本身不放大。
+   slew_mode azimuth_and_elevation
+   azimuth_slew_limits    -60.0 deg 60.0 deg
+   elevation_slew_limits  -20.0 deg 20.0 deg
    mode_template
       frame_time 1.0 sec
       scan_mode azimuth_and_elevation
@@ -69,6 +77,9 @@ sensor RL_SEARCH_RADAR WSF_RADAR_SENSOR
       elevation_scan_limits -10.0 deg 10.0 deg
       azimuth_field_of_view  -60.0 deg 60.0 deg
       elevation_field_of_view -10.0 deg 10.0 deg
+      electronic_beam_steering               azimuth_and_elevation
+      electronic_beam_steering_limit         60.0 deg
+      electronic_beam_steering_loss_exponent 1.2
       transmitter
          antenna_pattern RL_SEARCH_ANTENNA
          power                1000.0 W
@@ -92,6 +103,16 @@ sensor RL_SEARCH_RADAR WSF_RADAR_SENSOR
    end_mode_template
    mode SEARCH
       frame_time 1.0 sec
+   end_mode
+
+   # 仅供插件用记忆航迹提示（cue）使用：失探后把波束重新指向目标可能所在方位。
+   # 搜索模式保持 maximum_request_count 默认 0，避免 cue 能力关掉自主搜索。
+   mode TRACK
+      frame_time 1.0 sec
+      maximum_request_count 4
+      cue_mode azimuth_and_elevation
+      azimuth_cue_limits   -60.0 deg 60.0 deg
+      elevation_cue_limits -20.0 deg 20.0 deg
    end_mode
    on
    ignore_same_side
@@ -254,7 +275,8 @@ platform_type RL_SRM_IR_MISSILE WSF_PLATFORM
 end_platform_type
 
 weapon_effects RL_SRM_IR_EFFECT WSF_GRADUATED_LETHALITY
-   radius_and_pk 10.0 m 0.5
+   # 课程评估先隔离策略几何：进入 10 m 引信域即确定杀伤，避免单次 0.5 Pk 抽签主导胜率。
+   radius_and_pk 10.0 m 1.0
 end_weapon_effects
 
 weapon RL_SRM_IR_MISSILE WSF_EXPLICIT_WEAPON
@@ -353,9 +375,12 @@ rl_bridge
    opponent_platform   RED1
    opponent_weapon     aam
    opponent_mode        l2
-   opponent_evade_range 15 km
+   # 8 km 经规则 Notch 基线验证可解；仅对闭合率为正的入站导弹执行规避。
+   opponent_evade_range 8 km
    opponent_evade_style notch
    opponent_fire_range  60 km
+   # L2 允许 2 枚在飞；威胁塑形与边界盾负责生存，双发窗口保留可行进攻机会。
+   max_in_flight 2
    max_steps     300
    terminate     true
 end_rl_bridge

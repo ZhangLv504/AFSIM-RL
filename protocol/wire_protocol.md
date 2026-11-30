@@ -30,7 +30,7 @@ Plugin                                   Python
 ### 3.1 HELLO（Plugin → Python）
 
 ```json
-{"type":"HELLO","protocol_version":1,"spec_version":1,"afsim_version":"2.9.0",
+{"type":"HELLO","protocol_version":1,"spec_version":3,"afsim_version":"2.9.0",
  "step_interval":1.0,"controlled_platform":"BLUE1","target_platform":"RED1",
  "obs_dim":36,"action_dim":15}
 ```
@@ -86,3 +86,14 @@ Plugin                                   Python
 - `protocol_version` 变更 = 帧格式/握手语义变化；
 - `spec_version` 变更 = 观测/动作维度或语义变化（必须同步 `obs_action_spec.json`）；
 - Python 侧启动时应校验 `HELLO.spec_version` 与本地 spec 一致，不一致直接拒绝。
+
+### 5.1 spec v3：丢锁后的 10 秒航迹记忆
+
+v2 中 `track_has=0` 时索引 14–23 全为零；v3 起改为：
+
+- `14 track_has` 仍为 0 —— 记忆不是真实航迹，**不参与发射合法性判定**；
+- `15–22` 由最后一条有效航迹按匀速外推得到：位置外推用「数据停更时长」（`sim_time - GetUpdateTime()`），因为引擎会把失探航迹保留一段时间；方位/接近率用外推后的绝对位置相对**当前**本机位置与航向重算，不复用旧相对角；
+- `23 track_age_norm` 表示**记忆龄期**（距最后一次看到该航迹对象的时长 / 10 s）；超过 10 s 记忆失效，15–23 归零；
+- 记忆只覆盖最近 10 s；真实航迹一旦恢复，`track_has` 立即回到 1，记忆被真实值覆盖。
+
+引擎侧不会把记忆伪装成真实航迹：动作掩码的 `fire_1` 仍要求真实 `trackPtr != nullptr`。

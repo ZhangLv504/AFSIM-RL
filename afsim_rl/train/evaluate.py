@@ -15,6 +15,7 @@ from sb3_contrib import MaskablePPO
 
 from afsim_rl import AfsimAirCombatEnv
 from afsim_rl.train.make_env import prepare_scenario
+from afsim_rl.train.rule_baseline import wilson_lower_bound
 
 
 def parse_args() -> argparse.Namespace:
@@ -22,7 +23,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", required=True)
     parser.add_argument("--opponent", default="l1", choices=["l0", "l1", "l2"])
     parser.add_argument("--episodes", type=int, default=5)
-    parser.add_argument("--max-steps", type=int, default=120)
+    parser.add_argument("--max-steps", type=int, default=300)
     parser.add_argument("--seed-start", type=int, default=1000)
     parser.add_argument("--out", default="")
     return parser.parse_args()
@@ -34,11 +35,15 @@ def run_episode(model: MaskablePPO, scenario: Path, seed: int, max_steps: int) -
         obs, info = env.reset(seed=seed)
         total_reward = 0.0
         steps = 0
+        event_history: list[str] = []
+        action_projections = 0
         while True:
             action, _ = model.predict(obs, action_masks=info["action_mask"], deterministic=True)
             obs, reward, terminated, truncated, info = env.step(action)
             total_reward += float(reward)
             steps += 1
+            event_history.extend(str(event) for event in info.get("events", []))
+            action_projections += int(bool(info.get("action_projected", False)))
             if terminated or truncated:
                 break
         return {
@@ -47,7 +52,8 @@ def run_episode(model: MaskablePPO, scenario: Path, seed: int, max_steps: int) -
             "return": round(total_reward, 3),
             "steps": steps,
             "done_reason": info.get("done_reason", ""),
-            "events": list(info.get("events", [])),
+            "action_projections": action_projections,
+            "events": event_history,
         }
     finally:
         env.close()
@@ -72,6 +78,11 @@ def main() -> int:
         "losses": losses,
         "draws": draws,
         "win_rate": round(wins / len(results), 4) if results else 0.0,
+        "wilson_lower_95": round(wilson_lower_bound(wins, len(results)), 4),
+        "hard_violations": sum(
+            result["outcome"] in {"crashed", "out_of_bounds"} or int(result["action_projections"]) > 0
+            for result in results
+        ),
         "mean_return": round(sum(float(item["return"]) for item in results) / len(results), 3) if results else 0.0,
         "results": results,
     }

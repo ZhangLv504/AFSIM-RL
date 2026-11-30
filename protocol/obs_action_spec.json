@@ -1,5 +1,5 @@
 {
-  "spec_version": 1,
+  "spec_version": 3,
   "protocol_version": 1,
   "units": {
     "length": "m",
@@ -23,18 +23,18 @@
       { "index": 9,  "name": "own_ammo_ratio",       "range": [0, 1],  "source": "engine", "note": "GetQuantityRemaining / 首步余量" },
       { "index": 10, "name": "own_radar_on",         "range": [0, 1],  "source": "engine", "note": "WsfSensor::IsTurnedOn()" },
       { "index": 11, "name": "own_cooldown_norm",    "range": [0, 1],  "source": "approximated", "note": "WsfWeapon::IsReloading() 布尔近似，尚非剩余冷却比例" },
-      { "index": 12, "name": "own_in_flight_ratio",  "range": [0, 1],  "source": "engine", "note": "按武器平台名称前缀计数 / 2" },
+      { "index": 12, "name": "own_in_flight_ratio",  "range": [0, 1],  "source": "engine", "note": "按武器平台名称前缀计数 / 场景 max_in_flight" },
       { "index": 13, "name": "own_warning",          "range": [0, 1],  "source": "engine", "note": "RWR/ESM 被动探测到敌方雷达照射（插件读取指定 esm 组件的航迹）" },
-      { "index": 14, "name": "track_has",            "range": [0, 1],  "source": "engine", "note": "主航迹列表非空" },
-      { "index": 15, "name": "track_range_norm",     "range": [0, 1],  "source": "engine", "note": "GetRange() / 150 km" },
-      { "index": 16, "name": "track_sin_ata",        "range": [-1, 1], "source": "engine", "note": "wrap(bearing - heading) 的 sin" },
-      { "index": 17, "name": "track_cos_ata",        "range": [-1, 1], "source": "engine", "note": "同上 cos" },
-      { "index": 18, "name": "track_sin_aa",         "range": [-1, 1], "source": "engine", "note": "由航迹速度方向与视线方位计算目标进入角 sin" },
-      { "index": 19, "name": "track_cos_aa",         "range": [-1, 1], "source": "engine", "note": "由航迹速度方向与视线方位计算目标进入角 cos" },
-      { "index": 20, "name": "track_delta_alt_norm", "range": [-1, 1], "source": "engine", "note": "航迹高度差 / 10000 m" },
-      { "index": 21, "name": "track_closure_norm",   "range": [-1, 1], "source": "engine", "note": "GetRangeRate() / 600 m/s" },
-      { "index": 22, "name": "track_target_speed_norm", "range": [0, 1], "source": "engine", "note": "航迹速度矢量模长 / 420 m/s" },
-      { "index": 23, "name": "track_age_norm",       "range": [0, 1],  "source": "engine", "note": "(sim_time - GetUpdateTime()) / 10 s" },
+      { "index": 14, "name": "track_has",            "range": [0, 1],  "source": "engine", "note": "主航迹列表中存在 target_platform 对应航迹时为 1；丢锁后即使有 10 秒记忆也保持 0（记忆不伪造真实航迹、不参与发射判定）" },
+      { "index": 15, "name": "track_range_norm",     "range": [0, 1],  "source": "engine", "note": "GetRange() / 150 km；track_has=0 时为记忆外推距离" },
+      { "index": 16, "name": "track_sin_ata",        "range": [-1, 1], "source": "engine", "note": "wrap(bearing - heading) 的 sin；丢锁记忆时用外推绝对位置相对当前航向重算，不复用旧值" },
+      { "index": 17, "name": "track_cos_ata",        "range": [-1, 1], "source": "engine", "note": "同上 cos；丢锁记忆时同样重算" },
+      { "index": 18, "name": "track_sin_aa",         "range": [-1, 1], "source": "engine", "note": "由航迹速度方向与视线方位计算目标进入角 sin；记忆窗口内用最后一次有效速度方向与重算视线方位" },
+      { "index": 19, "name": "track_cos_aa",         "range": [-1, 1], "source": "engine", "note": "同上 cos" },
+      { "index": 20, "name": "track_delta_alt_norm", "range": [-1, 1], "source": "engine", "note": "航迹高度差 / 10000 m；丢锁记忆时为外推高度差" },
+      { "index": 21, "name": "track_closure_norm",   "range": [-1, 1], "source": "engine", "note": "GetRangeRate() / 600 m/s；丢锁记忆时用相对速度在视线上的投影" },
+      { "index": 22, "name": "track_target_speed_norm", "range": [0, 1], "source": "engine", "note": "航迹速度矢量模长 / 420 m/s；记忆窗口内取最后一次有效速度" },
+      { "index": 23, "name": "track_age_norm",       "range": [0, 1],  "source": "engine", "note": "track_has=1 时为 (sim_time - GetUpdateTime()) / 10 s；track_has=0 时为 (sim_time - 最后看到该航迹的时刻) / 10 s，即记忆龄期；超过 10 s 记忆失效，15–23 归零" },
       { "index": 24, "name": "threat1_active",       "range": [0, 1],  "source": "engine", "note": "敌方导弹槽位" },
       { "index": 25, "name": "threat1_range_norm",   "range": [0, 1],  "source": "engine", "note": "敌方导弹距离 / 100 km" },
       { "index": 26, "name": "threat1_sin_bearing",  "range": [-1, 1], "source": "engine", "note": "敌方导弹相对方位 sin" },
@@ -71,11 +71,11 @@
   "action_mask": {
     "dim": 15,
     "rules": {
-      "heading": "距边界 5 km 内且继续向外飞时，只保留不恶化或最优回转档位",
+      "heading": "距边界 30 km 安全带内且继续向外飞时，只保留向心投影最大的回转档位，直至航向转回战场内部",
       "altitude": "默认全 1（引擎侧裁剪）",
       "speed": "默认全 1（引擎侧裁剪）",
-      "radar": "默认全 1",
-      "fire": "无有效主航迹、超最大射程、无弹、装填中或在飞弹数达到 2 时，fire_one(14)=0；fire_hold(13) 恒为 1"
+      "radar": "target_platform 航迹缺失或超过 2 s 未更新时，radar_off(11)=0、强制重新开机捕获；航迹新鲜时开/关均可用",
+      "fire": "无有效 target_platform 航迹、超最大射程、无弹、装填中或在飞弹数达到场景 max_in_flight 时，fire_one(14)=0；fire_hold(13) 恒为 1"
     }
   },
   "constants": {
@@ -86,7 +86,11 @@
     "DELTA_ALT_MAX_M": 10000,
     "CLOSURE_MAX_MPS": 600,
     "TRACK_AGE_MAX_S": 10,
+    "TRACK_MEMORY_MAX_S": 10,
     "THREAT_RANGE_MAX_KM": 100,
-    "BOUNDARY_MAX_KM": 75
+    "BOUNDARY_MAX_KM": 75,
+    "BOUNDARY_SAFETY_KM": 30,
+    "MAX_IN_FLIGHT_DEFAULT": 2,
+    "L2_MAX_IN_FLIGHT": 2
   }
 }

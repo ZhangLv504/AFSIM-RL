@@ -199,6 +199,15 @@ step(a_t):
 2. 威胁度按“距离近、接近率大、航迹龄期小”排序；
 3. **短时衰减记忆（防瞬时失忆）**：当大过载机动导致短暂丢锁（`track_age <= 10 s`）时，置 `track_has = 0` 并持续递增 `track_age_norm`（索引 23），同时**保留末次有效航迹特征（索引 15–22）**；仅当从未探测过或 `track_age > 10 s` 时将索引 15–23 全部置零。
 
+> **实现说明（2026-11-30，spec v3，`RlBridgePlugin.cpp::BuildObservation`）**
+>
+> - 记忆保存最后位置/高度/ENU 速度，以及两个时间：`SeenTime`（最后一次在航迹列表看到目标的时刻）与 `DataTime`（`WsfTrack::GetUpdateTime()`）。
+> - 记忆窗口用 `SeenTime`（≤10 s）；位置外推用 `DataTime`。因为引擎会把失探航迹保留到 `drop_after_inactive` 才删除，只用丢锁时长外推会让位置停在几十秒前。
+> - 雷达航迹实测 `LocationValid()=false`，位置改用「斜距 + 视线方位」重建 ENU；丢锁后用外推绝对位置相对当前本机位置/航向重算 ATA/AA/接近率，不复用旧相对角。
+> - 丢锁后插件会用记忆方位向传感器发 cue（场景 `mode TRACK`），让天线/波束转回目标可能方位；`|cueAz| > 90°` 时不发。发射掩码仍只认真实航迹。
+> - 已实测的边界：cue 只能覆盖「±60° 天线 + ±60° 电扫」；持续 notch 把目标甩到侧后方后无法重捕获，需要策略学会「短规避后回转」。
+> - 场景侧：`track_processor` 的 `drop_after_inactive 3 s` 能让陈旧航迹尽快消失、把观测交给记忆；但单独启用会让规则策略从 16/20 掉到 0/20，必须与策略重训一起评估。
+
 **威胁槽位：**
 
 1. 只考虑来袭导弹或明确锁定的敌方平台；
@@ -219,6 +228,7 @@ step(a_t):
 | `TRACK_AGE_MAX_S` | 10 | 航迹龄期归一化 |
 | `THREAT_RANGE_MAX_KM` | 100 | 威胁距离归一化 |
 | `BOUNDARY_MAX_KM` | 75 | 边界距离归一化 |
+| `BOUNDARY_SAFETY_KM` | 30 | 外飞时强制最快向心回转的安全带宽度（按真实闭环校准） |
 | `MAX_COOLDOWN_S` | 5 | 导弹发射冷却上限（M0 标定） |
 
 所有裁剪必须在 C++ 侧完成，Python 侧只做断言，不重复改变数值。
@@ -294,9 +304,9 @@ mask = [
 #### 5.3.1 航向掩码
 
 - 正常情况下 5 个档位全部可用；
-- 当距任意边界 `< 5 km` 且当前正在外飞（$\hat{\mathbf{v}}(\psi) \cdot \mathbf{u}_{\text{center}} < 0$）时，采用向心投影判据（参见《数学相关公式及理论证明》4.3 节）：
+- 当进入距任意边界 `< 30 km` 的安全带且当前正在外飞（$\hat{\mathbf{v}}(\psi) \cdot \mathbf{u}_{\text{center}} < 0$）时，采用向心投影判据（参见《数学相关公式及理论证明》4.3 节）。理论最小转弯半径约 8.8 km，但 `WSF_AIR_MOVER` 每秒离散重下发航向的真实闭环在 15 km 安全带下仍会越界，因此以 30 km 实测口径覆盖控制过渡：
   - 记转弯后向心投影 $g(\Delta\psi) = \hat{\mathbf{v}}'(\psi + \Delta\psi) \cdot \mathbf{u}_{\text{center}}$，最大向心投影值 $g_{\max} = \max_{\Delta\psi' \in \mathcal{A}_0} g(\Delta\psi')$；
-  - 仅保留满足 $g(\Delta\psi) \ge g(0)$ 或 $g(\Delta\psi) \ge g_{\max} - 10^{-6}$ 的航向档位（垂直冲向边界导致左右并列最优时，两侧回转档位均放开），**确保最快回转安全区的一侧始终可用**（不再强留撞界 `0°`）。
+  - 仅保留满足 $g(\Delta\psi) \ge g_{\max} - 10^{-6}$ 的航向档位（垂直冲向边界导致左右并列最优时，两侧回转档位均放开），直到当前航向重新指向战场内部；这会强制采用最快回转方向，避免有限转弯率下“略有改善但仍越界”。
 
 ```text
 to_center = normalize(center - own_position)

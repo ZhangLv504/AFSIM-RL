@@ -85,6 +85,7 @@ struct InputData
    std::string mOpponentMode         = "";      //!< 对手行为档位："" 仅按距离发射，"l1" 追踪迎头 + 发射，"l2" 增加规避
    double      mOpponentEvadeRange   = 15000.0; //!< L2 规避触发半径（米）
    std::string mOpponentEvadeStyle   = "notch";  //!< L2 规避样式：notch（垂直导弹方位）/ drag（背向）
+   int         mMaxInFlight          = 2;         //!< 受控方允许的最大在飞弹数（课程可覆盖）
 };
 
 //! 观测/动作维度（与 protocol/obs_action_spec.json 对齐）
@@ -100,6 +101,7 @@ const double cDELTA_ALT_MAX_M    = 10000.0;
 const double cCLOSURE_MAX_MPS    = 600.0;
 const double cTRACK_AGE_MAX_S    = 10.0;
 const double cEARTH_RADIUS_M     = 6378137.0;
+const double cBOUNDARY_SAFETY_M  = 30000.0; //!< 按 WSF_AIR_MOVER 每秒离散重下发的闭环结果校准
 
 double Clamp(double aValue, double aMin, double aMax)
 {
@@ -111,6 +113,21 @@ double WrapPi(double aAngle)
    while (aAngle > cPI) { aAngle -= 2.0 * cPI; }
    while (aAngle < -cPI) { aAngle += 2.0 * cPI; }
    return aAngle;
+}
+
+//! 主航迹列表还会包含导弹等平台；控制与观测必须显式选择配置的目标平台。
+template<typename TrackListType>
+WsfLocalTrack* FindTrackByTarget(TrackListType& aTrackList, const std::string& aTargetName)
+{
+   for (unsigned int i = 0; i < aTrackList.GetTrackCount(); ++i)
+   {
+      WsfLocalTrack* trackPtr = aTrackList.GetTrackEntry(i);
+      if ((trackPtr != nullptr) && (aTargetName == trackPtr->GetTargetName().GetString()))
+      {
+         return trackPtr;
+      }
+   }
+   return nullptr;
 }
 
 //! 把一个 one-hot 分支解码为分支内索引；非法编码返回 -1。
@@ -251,6 +268,20 @@ private:
    double                          mLastAlt        = 0.0;
    double                          mLastSpeed      = 0.0;
    double                          mOpponentNextFireTime = -1.0;
+
+   // ---- 10 秒航迹记忆（设计文档「主目标航迹选择」）----
+   //! 丢锁后 WsfLocalTrack 指针立刻消失；若同时把观测 14–23 清零，策略在规避后
+   //! 最需要重捕获的窗口里看不到目标方向。这里保存最后一条有效航迹，
+   //! 在 cTRACK_AGE_MAX_S 内按匀速外推，供观测与奖励使用。
+   bool   mTrackMemoryValid  = false; //!< 是否存在可外推的最后位置
+   double mTrackMemorySeenTime = 0.0; //!< 最后一次在航迹列表里看到该目标的仿真时刻
+   double mTrackMemoryDataTime = 0.0; //!< 该航迹数据的最后更新时间（可能远早于 SeenTime）
+   double mTrackMemoryEast   = 0.0;   //!< 相对 mOrigin 的 ENU 东向位置（m）
+   double mTrackMemoryNorth  = 0.0;   //!< 相对 mOrigin 的 ENU 北向位置（m）
+   double mTrackMemoryAlt    = 0.0;   //!< 目标高度（m，LLA）
+   double mTrackMemoryVelEnu[3] = {0.0, 0.0, 0.0}; //!< 目标 ENU 速度（m/s）
+   bool   mTrackMemoryHasVel = false; //!< 速度是否真实可用；缺失时只外推位置
+   bool   mMemoryCueActive   = false; //!< 是否已向传感器发出记忆方位 cue（用于真实航迹恢复后撤销）
 
    // 事件采集（M0 Exit Criteria 2：事件序列可复现）
    std::vector<std::string>                                                                    mPendingEvents;
@@ -429,7 +460,7 @@ bool SimulationExtension::ConnectIfNeeded()
    hello.BeginObject();
    hello.Field("type", "HELLO");
    hello.Field("protocol_version", 1);
-   hello.Field("spec_version", 1);
+   hello.Field("spec_version", 3);
    hello.Field("afsim_version", "2.9.0");
    hello.Field("step_interval", mData.mStepInterval, 3);
    hello.Field("controlled_platform", mData.mPlatform.c_str());
@@ -595,6 +626,10 @@ WsfEvent::EventDisposition SimulationExtension::OnStep(double aSimTime)
                   const WsfStringId missileCategory("missile");
                   WsfPlatform*      nearestMissilePtr = nullptr;
                   double            nearestRange      = mData.mOpponentEvadeRange;
+                  double            opponentVelWcs[3] = {0.0, 0.0, 0.0};
+                  double            opponentVelEnu[3] = {0.0, 0.0, 0.0};
+                  behaviorOpponentPtr->GetVelocityWCS(opponentVelWcs);
+                  WcsVectorToEnu(oppLat * cDEG, oppLon * cDEG, opponentVelWcs, opponentVelEnu);
                   for (size_t i = 0; i < simulation.GetPlatformCount(); ++i)
                   {
                      WsfPlatform* candidatePtr = simulation.GetPlatformEntry(i);
@@ -611,7 +646,18 @@ WsfEvent::EventDisposition SimulationExtension::OnStep(double aSimTime)
                      const double candEast  = (candLon - oppLon) * cDEG * cEARTH_RADIUS_M * std::cos(oppLat * cDEG);
                      const double candNorth = (candLat - oppLat) * cDEG * cEARTH_RADIUS_M;
                      const double candRange = std::sqrt((candEast * candEast) + (candNorth * candNorth));
-                     if (candRange < nearestRange)
+                     if ((candRange < 1.0) || (candRange >= nearestRange))
+                     {
+                        continue;
+                     }
+
+                     double candidateVelWcs[3] = {0.0, 0.0, 0.0};
+                     double candidateVelEnu[3] = {0.0, 0.0, 0.0};
+                     candidatePtr->GetVelocityWCS(candidateVelWcs);
+                     WcsVectorToEnu(oppLat * cDEG, oppLon * cDEG, candidateVelWcs, candidateVelEnu);
+                     const double closure = -(((candidateVelEnu[0] - opponentVelEnu[0]) * (candEast / candRange)) +
+                                              ((candidateVelEnu[1] - opponentVelEnu[1]) * (candNorth / candRange)));
+                     if (closure > 0.0)
                      {
                         nearestRange      = candRange;
                         nearestMissilePtr = candidatePtr;
@@ -678,8 +724,7 @@ WsfEvent::EventDisposition SimulationExtension::OnStep(double aSimTime)
          if (opponentWeaponPtr != nullptr)
          {
             auto& opponentTracks = opponentPtr->GetMasterTrackList();
-            WsfLocalTrack* opponentTrackPtr =
-               (opponentTracks.GetTrackCount() > 0) ? opponentTracks.GetTrackEntry(0) : nullptr;
+            WsfLocalTrack* opponentTrackPtr = FindTrackByTarget(opponentTracks, mData.mPlatform);
             const bool inRange = (opponentTrackPtr != nullptr) && opponentTrackPtr->RangeValid() &&
                                  (opponentTrackPtr->GetRange() <= mData.mOpponentFireRange);
             if (inRange && (aSimTime >= mOpponentNextFireTime))
@@ -818,10 +863,10 @@ WsfEvent::EventDisposition SimulationExtension::OnStep(double aSimTime)
       // 主航迹列表：RL 观测的航迹来源
       auto& trackList = platformPtr->GetMasterTrackList();
       std::cout << "[rl_bridge]   tracks=" << trackList.GetTrackCount();
-      WsfLocalTrack* trackPtr = (trackList.GetTrackCount() > 0) ? trackList.GetTrackEntry(0) : nullptr;
+      WsfLocalTrack* trackPtr = FindTrackByTarget(trackList, mData.mTarget);
       if (trackPtr != nullptr)
       {
-         std::cout << " track0 target='" << trackPtr->GetTargetName() << "'";
+         std::cout << " target='" << trackPtr->GetTargetName() << "'";
          if (trackPtr->RangeValid())
          {
             std::cout << " range=" << std::fixed << std::setprecision(0) << trackPtr->GetRange() << " m"
@@ -973,7 +1018,7 @@ void SimulationExtension::BuildObservation(double* aObs)
                ++inFlight;
             }
          }
-         aObs[12] = Clamp(inFlight / 2.0, 0.0, 1.0);
+         aObs[12] = Clamp(inFlight / static_cast<double>(std::max(1, mData.mMaxInFlight)), 0.0, 1.0);
       }
    }
    if (!mData.mSensorName.empty())
@@ -984,7 +1029,7 @@ void SimulationExtension::BuildObservation(double* aObs)
 
    // 主目标航迹
    auto&         trackList = platformPtr->GetMasterTrackList();
-   WsfLocalTrack* trackPtr = (trackList.GetTrackCount() > 0) ? trackList.GetTrackEntry(0) : nullptr;
+   WsfLocalTrack* trackPtr = FindTrackByTarget(trackList, mData.mTarget);
    if (trackPtr != nullptr)
    {
       aObs[14] = 1.0;
@@ -1002,19 +1047,44 @@ void SimulationExtension::BuildObservation(double* aObs)
       // 航迹位置（WCS → LLA → 相对原点的 ENU），供高度差与接近率复用
       double trackEast    = 0.0;
       double trackNorth   = 0.0;
+      double trackAlt     = alt; //!< 缺高度时按同高处理，维持既有 delta_alt=0 口径
       bool   haveTrackPos = false;
       if (trackPtr->LocationValid())
       {
          double trackWCS[3] = {0.0, 0.0, 0.0};
          double trackLat    = 0.0;
          double trackLon    = 0.0;
-         double trackAlt    = 0.0;
          trackPtr->GetLocationWCS(trackWCS);
          UtEntity::ConvertWCSToLLA(trackWCS, trackLat, trackLon, trackAlt);
          aObs[20]    = Clamp((trackAlt - alt) / cDELTA_ALT_MAX_M, -1.0, 1.0);
          trackEast   = (trackLon - mOriginLon) * cDEG * cEARTH_RADIUS_M * std::cos(mOriginLat * cDEG);
          trackNorth  = (trackLat - mOriginLat) * cDEG * cEARTH_RADIUS_M;
          haveTrackPos = true;
+      }
+      else if (trackPtr->RangeValid() && trackPtr->BearingValid())
+      {
+         // 本课程雷达航迹实测只有极坐标（LocationValid() 恒为 false）。若只认 WCS
+         // 位置，10 秒记忆永远拿不到位置，丢锁后仍会全零，修复等于没做。
+         // 这里用斜距+视线方位重建 ENU；斜距含高度差，水平距离略被高估。
+         const double range = trackPtr->GetRange();
+         trackEast          = east + (std::sin(trackPtr->GetBearing()) * range);
+         trackNorth         = north + (std::cos(trackPtr->GetBearing()) * range);
+         haveTrackPos       = true;
+      }
+
+      if (haveTrackPos)
+      {
+         // 刷新记忆：丢锁后只能靠这份最后位置与更新时间做外推。
+         // 位置无效时不覆盖旧记忆，避免一次坏点把可用于重捕获的航迹抹掉。
+         mTrackMemoryEast     = trackEast;
+         mTrackMemoryNorth    = trackNorth;
+         mTrackMemoryAlt      = trackAlt;
+         // 两个时间必须分开：本场景雷达侧向失探后，航迹对象仍被 track_processor
+         // 保留到 purge（约 60 秒），DataTime 早已停滞，但 SeenTime 每步都在刷新。
+         // 记忆窗口用 SeenTime 判"是否刚丢锁"，外推量用 DataTime 补偿陈旧数据。
+         mTrackMemorySeenTime = simulation.GetSimTime();
+         mTrackMemoryDataTime = trackPtr->GetUpdateTime();
+         mTrackMemoryValid    = true;
       }
 
       // track_sin_aa / cos_aa：目标进入角 = wrap(目标航向 - 视线方位)
@@ -1029,6 +1099,12 @@ void SimulationExtension::BuildObservation(double* aObs)
                                               (trackVelEnu[1] * trackVelEnu[1]) +
                                               (trackVelEnu[2] * trackVelEnu[2]));
          aObs[22] = Clamp(targetSpeed / cSPEED_MAX_MPS, 0.0, 1.0);
+
+         // 保存目标 ENU 速度：丢锁后位置外推、进入角与接近率都要复用它
+         mTrackMemoryVelEnu[0] = trackVelEnu[0];
+         mTrackMemoryVelEnu[1] = trackVelEnu[1];
+         mTrackMemoryVelEnu[2] = trackVelEnu[2];
+         mTrackMemoryHasVel    = true;
 
          if (trackPtr->BearingValid())
          {
@@ -1057,6 +1133,108 @@ void SimulationExtension::BuildObservation(double* aObs)
          }
       }
       aObs[23] = Clamp((simulation.GetSimTime() - trackPtr->GetUpdateTime()) / cTRACK_AGE_MAX_S, 0.0, 1.0);
+
+      // 真实航迹已恢复：撤销记忆 cue，避免假航迹长期占用传感器请求列表。
+      if (mMemoryCueActive && !mData.mSensorName.empty())
+      {
+         WsfSensor* sensorPtr = platformPtr->GetComponent<WsfSensor>(WsfStringId(mData.mSensorName.c_str()));
+         if (sensorPtr != nullptr)
+         {
+            sensorPtr->StopTracking(simulation.GetSimTime(),
+                                    WsfTrackId(WsfStringId(mData.mPlatform.c_str()), 9001));
+         }
+         mMemoryCueActive = false;
+      }
+   }
+   else if (mTrackMemoryValid)
+   {
+      // 丢锁外推：track_has 保持 0 —— 这不是真实航迹，不能解锁发射；
+      // 但 15–23 给出按龄期衰减的外推值，让策略在规避后仍有重捕获方向。
+      // 超过 cTRACK_AGE_MAX_S 后清除记忆，避免陈旧信息长期滞留。
+      const double simTime = simulation.GetSimTime();
+      const double seenAge = simTime - mTrackMemorySeenTime; //!< 距最后看到航迹对象的时长
+      if ((seenAge >= 0.0) && (seenAge <= cTRACK_AGE_MAX_S))
+      {
+         // 外推总时长按"数据停更"计，而不是丢锁时长：本场景航迹被保留 60 秒，
+         // 若只从丢锁时刻外推，位置会停在几十秒前，方向再准也没用。
+         const double extrapAge = std::max(0.0, simTime - mTrackMemoryDataTime);
+         const double trackEast  = mTrackMemoryEast + (mTrackMemoryHasVel ? (mTrackMemoryVelEnu[0] * extrapAge) : 0.0);
+         const double trackNorth = mTrackMemoryNorth + (mTrackMemoryHasVel ? (mTrackMemoryVelEnu[1] * extrapAge) : 0.0);
+         const double trackAlt   = mTrackMemoryAlt + (mTrackMemoryHasVel ? (mTrackMemoryVelEnu[2] * extrapAge) : 0.0);
+         const double dEast      = trackEast - east;
+         const double dNorth     = trackNorth - north;
+         const double dAlt       = trackAlt - alt;
+         const double horiz      = std::sqrt((dEast * dEast) + (dNorth * dNorth));
+         const double range      = std::sqrt((horiz * horiz) + (dAlt * dAlt));
+
+         aObs[15] = Clamp(range / cTRACK_RANGE_MAX_M, 0.0, 1.0);
+         aObs[20] = Clamp(dAlt / cDELTA_ALT_MAX_M, -1.0, 1.0);
+
+         // 本机正在规避机动，旧航迹的相对角已失效，必须用外推后的绝对位置
+         // 相对当前本机位置与航向重算 ATA / AA / 接近率。
+         if (horiz > 1.0)
+         {
+            const double bearing = std::atan2(dEast, dNorth); // ENU 东/北 → NED 方位
+            const double ata     = WrapPi(bearing - headingNED);
+            aObs[16]             = std::sin(ata);
+            aObs[17]             = std::cos(ata);
+
+            if (mTrackMemoryHasVel)
+            {
+               const double vEast  = mTrackMemoryVelEnu[0];
+               const double vNorth = mTrackMemoryVelEnu[1];
+               const double speed  = std::sqrt((vEast * vEast) + (vNorth * vNorth) +
+                                              (mTrackMemoryVelEnu[2] * mTrackMemoryVelEnu[2]));
+               aObs[22]            = Clamp(speed / cSPEED_MAX_MPS, 0.0, 1.0);
+
+               const double targetHeading = std::atan2(vEast, vNorth);
+               const double aspectAngle   = WrapPi(targetHeading - bearing);
+               aObs[18]                   = std::sin(aspectAngle);
+               aObs[19]                   = std::cos(aspectAngle);
+
+               const double closure = -(((vEast - ownVelEnu[0]) * (dEast / horiz)) +
+                                        ((vNorth - ownVelEnu[1]) * (dNorth / horiz)));
+               aObs[21]             = Clamp(closure / cCLOSURE_MAX_MPS, -1.0, 1.0);
+            }
+         }
+
+         aObs[23] = Clamp(seenAge / cTRACK_AGE_MAX_S, 0.0, 1.0);
+
+         // 记忆方位提示（cue）：把天线/波束转回目标可能所在的方位，否则策略在
+         // notch 失探后只能盲飞。用固定 track id，同一请求逐帧更新而不累积；
+         // 真实航迹恢复时由上面的分支 StopTracking 撤销。发射掩码不受影响。
+         if (!mData.mSensorName.empty() && (horiz > 1.0))
+         {
+            WsfSensor* sensorPtr = platformPtr->GetComponent<WsfSensor>(WsfStringId(mData.mSensorName.c_str()));
+            if (sensorPtr != nullptr)
+            {
+               // 球坐标以传感器（机头）为参考：方位相对航向，俯仰相对水平面。
+               const double cueAz = WrapPi(std::atan2(dEast, dNorth) - headingNED);
+               const double cueEl = std::atan2(dAlt, horiz);
+               // 目标已被甩到正侧方以外（>90°）时，前向雷达的天线+电扫包线覆盖不到，
+               // 发 cue 只会占用请求，交给策略转向重新照射更合理。
+               if (std::fabs(cueAz) <= (90.0 * cDEG))
+               {
+                  WsfTrack cueTrack;
+                  cueTrack.SetTrackId(WsfTrackId(WsfStringId(mData.mPlatform.c_str()), 9001));
+                  cueTrack.SetTargetName(WsfStringId(mData.mTarget.c_str()));
+                  // 调度器（WsfDefaultSensorScheduler:469）用航迹的 WCS 位置算 cue 方向，
+                  // 只设球坐标会因 LocationValid=false 而无法指向，必须补绝对位置。
+                  const double cueLat = mOriginLat + (trackNorth / (cDEG * cEARTH_RADIUS_M));
+                  const double cueLon = mOriginLon + (trackEast /
+                                                      (cDEG * cEARTH_RADIUS_M * std::cos(mOriginLat * cDEG)));
+                  cueTrack.SetLocationLLA(cueLat, cueLon, trackAlt);
+                  cueTrack.SetSphericalMeasurement(simTime, cueAz, cueEl, range, 0.0);
+                  mMemoryCueActive = sensorPtr->StartTracking(simTime, cueTrack, WsfStringId("TRACK"));
+               }
+            }
+         }
+      }
+      else
+      {
+         mTrackMemoryValid  = false;
+         mTrackMemoryHasVel = false;
+      }
    }
 
    // 威胁槽位：只统计敌方「导弹」类平台（来袭威胁），按距离升序取前 2 个。
@@ -1167,10 +1345,19 @@ void SimulationExtension::BuildActionMask(int* aMask)
       return;
    }
    auto&          trackList = platformPtr->GetMasterTrackList();
-   WsfLocalTrack* trackPtr  = (trackList.GetTrackCount() > 0) ? trackList.GetTrackEntry(0) : nullptr;
+   WsfLocalTrack* trackPtr  = FindTrackByTarget(trackList, mData.mTarget);
    WsfWeapon*     weaponPtr = mData.mWeaponName.empty()
                                 ? nullptr
                                 : platformPtr->GetComponent<WsfWeapon>(WsfStringId(mData.mWeaponName.c_str()));
+
+   // 当前课程没有雷达暴露代价；没有新鲜目标航迹时关闭雷达只会造成永久失锁。
+   // 航迹恢复更新后重新开放雷达开/关选择，为后续加入电磁对抗保留动作语义。
+   const bool targetTrackFresh = (trackPtr != nullptr) &&
+                                 ((simulation.GetSimTime() - trackPtr->GetUpdateTime()) <= 2.0);
+   if (!targetTrackFresh)
+   {
+      aMask[11] = 0; // radar_off
+   }
 
    bool fireAllowed = (trackPtr != nullptr) && trackPtr->RangeValid() &&
                       (trackPtr->GetRange() <= cTRACK_RANGE_MAX_M) && (weaponPtr != nullptr) &&
@@ -1192,7 +1379,7 @@ void SimulationExtension::BuildActionMask(int* aMask)
             ++inFlight;
          }
       }
-      fireAllowed = (inFlight < 2);
+      fireAllowed = (inFlight < std::max(1, mData.mMaxInFlight));
    }
    aMask[14] = fireAllowed ? 1 : 0; // fire_1
 
@@ -1217,9 +1404,9 @@ void SimulationExtension::BuildActionMask(int* aMask)
    const double north        = (lat - mOriginLat) * cDEG * cEARTH_RADIUS_M;
    const double boundaryDist = cBATTLEFIELD_HALF_M - std::max(std::fabs(east), std::fabs(north));
 
-   if (boundaryDist >= 5000.0)
+   if (boundaryDist >= cBOUNDARY_SAFETY_M)
    {
-      return; // 距边界 5 km 以上：5 个航向档位全部可用
+      return; // 安全带之外：5 个航向档位全部可用
    }
 
    const double toCenterEast  = -east;
@@ -1251,8 +1438,9 @@ void SimulationExtension::BuildActionMask(int* aMask)
    }
    for (int i = 0; i < 5; ++i)
    {
-      // 保留"不比当前更差"或"达到最优"的档位，保证最快回转安全区的一侧始终可用
-      if (!((projections[i] >= currentProjection) || (projections[i] >= (gMax - 1.0e-6))))
+      // 进入安全带且仍向外飞时，只允许向心投影最大的档位。
+      // 若继续保留“略有改善”甚至保持当前航向的动作，有限转弯率仍可能来不及阻止越界。
+      if (projections[i] < (gMax - 1.0e-6))
       {
          aMask[i] = 0;
       }
@@ -1345,7 +1533,7 @@ bool SimulationExtension::ApplyAction(const std::vector<int>& aAction)
    if ((!mData.mWeaponName.empty()) && (fireIdx == 1))
    {
       auto&          trackList = platformPtr->GetMasterTrackList();
-      WsfLocalTrack* trackPtr  = (trackList.GetTrackCount() > 0) ? trackList.GetTrackEntry(0) : nullptr;
+      WsfLocalTrack* trackPtr  = FindTrackByTarget(trackList, mData.mTarget);
       WsfWeapon*     weaponPtr = platformPtr->GetComponent<WsfWeapon>(WsfStringId(mData.mWeaponName.c_str()));
       if ((trackPtr != nullptr) && (weaponPtr != nullptr))
       {
@@ -1525,6 +1713,10 @@ bool ScenarioExtension::ProcessInput(UtInput& aInput)
          else if (blockCommand == "opponent_evade_style")
          {
             aInput.ReadValue(mData.mOpponentEvadeStyle);
+         }
+         else if (blockCommand == "max_in_flight")
+         {
+            aInput.ReadValue(mData.mMaxInFlight);
          }
          else if (blockCommand == "weapon")
          {

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from afsim_rl.scenario import ScenarioRunManager
+from afsim_rl.train.make_env import prepare_scenario
 
 
 def test_episode_scenario_has_seed_and_long_enough_end_time(tmp_path: Path) -> None:
@@ -10,3 +11,11 @@ def test_episode_scenario_has_seed_and_long_enough_end_time(tmp_path: Path) -> N
     text = run.scenario_path.read_text(encoding="utf-8")
     assert "random_seed 1234" in text
     assert "end_time 20.500 sec" in text
+
+
+def test_l2_scenario_uses_verified_eight_kilometre_evade_window() -> None:
+    text = prepare_scenario("l2").read_text(encoding="utf-8")
+    assert "opponent_mode       l2" in text
+    assert "opponent_evade_range 8 km" in text
+    assert "max_in_flight 2" in text
+    assert "radius_and_pk 10.0 m 1.0" in text
