@@ -17,7 +17,8 @@ from typing import Sequence
 import numpy as np
 
 from afsim_rl import AfsimAirCombatEnv
-from afsim_rl.train.make_env import prepare_scenario
+from afsim_rl.scenario import SUPPORTED_INIT_PROFILES
+from afsim_rl.train.make_env import DEFAULT_INIT_PROFILE, prepare_scenario
 
 HEADING_DELTAS_DEG = (-45.0, -15.0, 0.0, 15.0, 45.0)
 
@@ -41,6 +42,31 @@ def wilson_lower_bound(wins: int, episodes: int, z: float = 1.959963984540054) -
     centre = rate + (z * z / (2.0 * episodes))
     margin = z * math.sqrt((rate * (1.0 - rate) / episodes) + (z * z / (4.0 * episodes * episodes)))
     return (centre - margin) / denominator
+
+
+def distinct_event_sequences(results: Sequence[dict[str, object]]) -> int:
+    """统计完全相同（含事件时间戳）的整局轨迹去重数，用于识别“多种子实际是同一局”的伪样本。"""
+    signatures = {";".join(str(event) for event in result.get("events", [])) for result in results}  # type: ignore[union-attr]
+    return len(signatures)
+
+
+def compact_initial_conditions(info: dict[str, object]) -> dict[str, float] | None:
+    """把 reset info 里的初始态势压缩成评估报告字段（不进入策略观测）。"""
+    conditions = info.get("initial_conditions")
+    if not isinstance(conditions, dict):
+        return None
+    blue = conditions["blue"]
+    red = conditions["red"]
+    return {
+        "range_km": round(float(conditions["range_km"]), 2),
+        "bearing_deg": round(float(conditions["bearing_deg"]), 1),
+        "blue_heading_deg": round(float(blue["heading_deg"]), 1),
+        "red_heading_deg": round(float(red["heading_deg"]), 1),
+        "blue_alt_m": round(float(blue["altitude_m"])),
+        "red_alt_m": round(float(red["altitude_m"])),
+        "blue_speed_mps": round(float(blue["speed_mps"]), 1),
+        "red_speed_mps": round(float(red["speed_mps"]), 1),
+    }
 
 
 @dataclass
@@ -113,11 +139,14 @@ class RulePolicy:
         return np.asarray([heading, altitude, speed, radar, fire], dtype=np.int64)
 
 
-def run_episode(policy: RulePolicy, scenario: Path, seed: int, max_steps: int) -> dict[str, object]:
-    env = AfsimAirCombatEnv(scenario_path=scenario, max_steps=max_steps)
+def run_episode(
+    policy: RulePolicy, scenario: Path, seed: int, max_steps: int, init_profile: str = DEFAULT_INIT_PROFILE
+) -> dict[str, object]:
+    env = AfsimAirCombatEnv(scenario_path=scenario, max_steps=max_steps, init_profile=init_profile)
     policy.reset()
     try:
         observation, info = env.reset(seed=seed)
+        initial_conditions = compact_initial_conditions(info)
         total_reward = 0.0
         steps = 0
         event_history: list[str] = []
@@ -139,6 +168,7 @@ def run_episode(policy: RulePolicy, scenario: Path, seed: int, max_steps: int) -
             "steps": steps,
             "done_reason": info.get("done_reason", ""),
             "minimum_threat_range_norm": round(minimum_threat_range, 6),
+            "initial_conditions": initial_conditions,
             "events": event_history,
         }
     finally:
@@ -155,6 +185,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fire-range-km", type=float, default=150.0, help="规则策略允许发射的最大目标距离")
     parser.add_argument("--max-in-flight", type=int, default=2, choices=[1, 2])
     parser.add_argument("--scenario", default="", help="可选：直接使用指定场景，不再生成对手档位变体")
+    parser.add_argument(
+        "--init-profile",
+        default=DEFAULT_INIT_PROFILE,
+        choices=list(SUPPORTED_INIT_PROFILES),
+        help="初始态势采样档位：design=按 seed 随机化（默认），fixed=模板固定开局",
+    )
     parser.add_argument("--out", default="")
     return parser.parse_args()
 
@@ -172,7 +208,7 @@ def main() -> int:
         max_in_flight=args.max_in_flight,
     )
     results = [
-        run_episode(policy, scenario, args.seed_start + offset, args.max_steps)
+        run_episode(policy, scenario, args.seed_start + offset, args.max_steps, args.init_profile)
         for offset in range(args.episodes)
     ]
     wins = sum(result["outcome"] == "win" for result in results)
@@ -181,7 +217,9 @@ def main() -> int:
     summary = {
         "strategy": args.strategy,
         "opponent": args.opponent,
+        "init_profile": args.init_profile,
         "episodes": len(results),
+        "distinct_event_sequences": distinct_event_sequences(results),
         "wins": wins,
         "losses": losses,
         "draws": draws,

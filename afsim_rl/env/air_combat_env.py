@@ -39,7 +39,14 @@ class AfsimAirCombatEnv(gym.Env[np.ndarray, np.ndarray]):
         step_interval: float = 1.0,
         startup_timeout: float = 10.0,
         step_timeout: float = 10.0,
+        init_profile: str = "fixed",
     ) -> None:
+        """
+        Args:
+            init_profile: 初始态势采样档位。``"fixed"`` 保留模板开局（旧行为）；
+                ``"design"`` 按设计文档 §14.2 由 seed 确定性采样距离/方位/航向/高度/速度。
+                采样结果只出现在 ``reset`` 的 ``info["initial_conditions"]``，不进入观测。
+        """
         super().__init__()
         inferred_root = Path(__file__).resolve().parents[2]
         self.project_root = Path(project_root or inferred_root).resolve()
@@ -65,7 +72,10 @@ class AfsimAirCombatEnv(gym.Env[np.ndarray, np.ndarray]):
         self.observation_space = spaces.Box(low=-1.0, high=1.0, shape=(obs_dim,), dtype=np.float32)
         self.action_space = spaces.MultiDiscrete(np.asarray([5, 3, 3, 2, 2], dtype=np.int64))
         resolved_run_root = Path(run_root).resolve() if run_root is not None else None
-        self.run_manager = ScenarioRunManager(self.project_root, self.scenario_path, resolved_run_root)
+        self.init_profile = str(init_profile)
+        self.run_manager = ScenarioRunManager(
+            self.project_root, self.scenario_path, resolved_run_root, init_profile=self.init_profile
+        )
 
         self._server: socket.socket | None = None
         self._connection: socket.socket | None = None
@@ -224,6 +234,8 @@ class AfsimAirCombatEnv(gym.Env[np.ndarray, np.ndarray]):
         }
         if seed is not None:
             info["seed"] = seed
+            if self._run is not None and self._run.initial_conditions is not None:
+                info["initial_conditions"] = self._run.initial_conditions
         return info
 
     def _cleanup(self, send_terminate: bool) -> None:

@@ -153,3 +153,43 @@ ONNX 一致性（50 个随机样本）：
 2. **宏观规避动作**：在动作空间增加「Notch/置尾」宏动作（受掩码约束），降低探索难度；
 3. **示范/课程**：用规则规避策略生成示范轨迹做行为克隆或 PPO 预训练；
 4. 上述任一方案落地后，需要重新验证「蓝方存在可行胜法」，再谈胜率对比。
+
+## 9. 初始态势随机化与规则基线重测（2026-11-30）
+
+### 9.1 引入动机
+
+排查 `ppo_l2_spec3_300k` 评估结果时发现：此前 `ScenarioRunManager` 仅替换模板中的 `random_seed`，双方初始位置、航向、高度、空速均在 `duel_1v1.txt` 中硬编码，叠加 `Pk=1.0`，导致多种子评估实际退化为少数重复轨迹：
+
+- `formal_pk1_rule_seed31000_100.json`（100 局）：仅 3 种不同事件序列（86 胜全在第 53 步结束）；
+- `formal_pk1_model_seed31000_100.json`（100 局）：仅 7 种不同事件序列；
+- `eval_spec3_300k_seed36000.json`（20 局）：仅 2 种不同事件序列。
+
+因此，旧 `fixed` 开局下的 100 局评估（79 胜 vs 86 胜）与 Wilson 置信下界不再作为正式统计基线，必须先落实规划 §4.3 / 设计文档 §14.2 的参数化随机初始化。
+
+### 9.2 交付与采样范围
+
+- 新增 `afsim_rl/scenario/initial_conditions.py`：定义 `design` 档位（`random.Random(seed)` 确定性采样：初始间距 45–95 km、相对方位 0–360°、双方航向扰动 ±30°、高度 4000–10000 m、空速 220–320 m/s）与 `fixed` 档位（保留模板原始几何，用于复现旧实验）。
+- 更新 `ScenarioRunManager`、`AfsimAirCombatEnv`（默认 `fixed` 保持 M1 工具脚本兼容，启用 `design` 时写入 `<run_dir>/initial_conditions.json` 并通过 `reset` 的 `info["initial_conditions"]` 返回，不进入 36 维策略观测）。
+- 更新 `make_env.py`、`train_ppo.py`、`evaluate.py`、`rule_baseline.py`：默认 `--init-profile design`，并在评估 JSON 中输出 `init_profile`、`distinct_event_sequences` 与每局压缩 `initial_conditions`；`evaluate.py` 将 `crashed`/`out_of_bounds` 统一计入 `losses`。
+- 真引擎核对（种子 40000–40004）：首帧观测高度、速度、航向及首探距离/ATA 均与采样值一致，`mission.stderr.log` 全为 0 B。
+
+### 9.3 随机化规则基线重测（种子 40000–40019，20 局）
+
+| 对手 / 配置 | `init_profile` | 胜/负/平 | 胜率 | Wilson 95% 下界 | `distinct_event_sequences` | 均值回报 |
+|---|---|---:|---:|---:|---:|---:|
+| L1 `notch`（默认 150 km） | `design` | 10 / 0 / 10 | 0.50 | 0.2993 | 17 | 39.918 |
+| L2 `notch`（默认 150 km） | `design` | 7 / 0 / 13 | 0.35 | 0.1812 | 17 | 21.681 |
+| L2 `notch`（`--fire-range-km 30`） | `design` | 7 / 0 / 13 | 0.35 | 0.1812 | 17 | 23.519 |
+| L2 `notch` 回归（33000–33001，2 局） | `fixed` | 2 / 0 / 0 | 1.00 | 0.3424 | 1 | 101.952 |
+
+按初始距离分层（L2 `notch`，`design` 档位 20 局）：
+
+- `45–60 km`（4 局）：0 胜 / 0 负 / 4 平；默认配置每局均在首步射出 2 枚（`mean_blue_fire=2.00`），而 `--fire-range-km 30` 下因红方立即发射迫使蓝方持续 Notch 无法靠近到 30 km 内，蓝方开火为 `0.00`；
+- `60–75 km`（3 局）：默认配置 0 胜 / 3 平（`mean_blue_fire=3.33`），`--fire-range-km 30` 1 胜 / 2 平（`mean_blue_fire=2.67`）；
+- `75–95 km`（13 局）：默认配置 7 胜 / 6 平（`mean_blue_fire=3.23`），`--fire-range-km 30` 6 胜 / 7 平（`mean_blue_fire=1.23`）。
+
+### 9.4 关键观察与后续动作
+
+1. **旧 100 局（79/86）作废为历史固定开局对照**，后续所有课程训练与基线比较均以 `design` 随机开局为准。
+2. **近距弹包线与 150 km 发射掩码错配**：当前模板导弹 `RL_SRM_IR_MISSILE` 最大飞行时间 120 s，而蓝方发射掩码上限为 150 km；在 45–95 km 随机开局下过早发射会把 2 枚在飞槽位占满 120 s，导致近距窗口无弹可射（`--fire-range-km 30` 减少无效发射后均值回报从 21.681 提升到 23.519）。
+3. **下一步**：在 `design` 随机开局下按 L0/L1 → L2 课程重新训练，并评审补全发射掩码（航迹新鲜度 `<= 2 s` 与离轴角/有效射程约束，同步升版 spec v4）。

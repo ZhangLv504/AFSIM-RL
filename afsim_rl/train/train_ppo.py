@@ -18,7 +18,8 @@ from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.utils import get_schedule_fn
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
-from afsim_rl.train.make_env import make_env, prepare_scenario
+from afsim_rl.scenario import SUPPORTED_INIT_PROFILES
+from afsim_rl.train.make_env import DEFAULT_INIT_PROFILE, make_env, prepare_scenario
 
 
 def parse_args() -> argparse.Namespace:
@@ -33,6 +34,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ent-coef", type=float, default=0.01)
     parser.add_argument("--checkpoint-every", type=int, default=0, help="每 N 个环境步保存检查点；0 表示关闭")
     parser.add_argument("--resume", default="", help="从已有模型继续训练")
+    parser.add_argument(
+        "--init-profile",
+        default=DEFAULT_INIT_PROFILE,
+        choices=list(SUPPORTED_INIT_PROFILES),
+        help="初始态势采样档位：design=按 seed 随机化（默认），fixed=模板固定开局",
+    )
     parser.add_argument("--out", default="workspace/m2/ppo_l1")
     return parser.parse_args()
 
@@ -47,7 +54,9 @@ def main() -> int:
         raise ValueError("--ent-coef must be non-negative")
 
     scenario = prepare_scenario(args.opponent)
-    env_fns = [make_env(scenario, args.max_steps, args.seed + worker) for worker in range(args.n_envs)]
+    env_fns = [
+        make_env(scenario, args.max_steps, args.seed + worker, args.init_profile) for worker in range(args.n_envs)
+    ]
     vec_env = SubprocVecEnv(env_fns)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -85,6 +94,7 @@ def main() -> int:
         model.save(str(out))
         print(f"saved model: {out}.zip")
         print(f"scenario: {scenario}")
+        print(f"init_profile: {args.init_profile}")
     finally:
         vec_env.close()
     return 0

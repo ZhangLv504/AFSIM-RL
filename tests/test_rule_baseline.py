@@ -3,7 +3,12 @@ import math
 import numpy as np
 import pytest
 
-from afsim_rl.train.rule_baseline import RulePolicy, wilson_lower_bound
+from afsim_rl.train.rule_baseline import (
+    RulePolicy,
+    compact_initial_conditions,
+    distinct_event_sequences,
+    wilson_lower_bound,
+)
 
 
 def _observation() -> list[float]:
@@ -78,3 +83,36 @@ def test_notch_policy_ignores_outbound_nearest_missile_and_uses_second_slot() ->
 def test_wilson_lower_bound_matches_design_reference() -> None:
     assert wilson_lower_bound(85, 100) == pytest.approx(0.767, abs=0.001)
     assert wilson_lower_bound(0, 20) == 0.0
+
+
+def test_distinct_event_sequences_distinguishes_timestamps_and_events() -> None:
+    results = [
+        {"events": ["0.000|RADAR|on", "1.000|FIRE|BLUE1_aam_1->RED1"]},
+        {"events": ["0.000|RADAR|on", "1.000|FIRE|BLUE1_aam_1->RED1"]},
+        {"events": ["0.000|RADAR|on", "2.000|FIRE|BLUE1_aam_1->RED1"]},
+        {"events": ["0.000|RADAR|on", "1.000|FIRE|RED1_aam_1->BLUE1"]},
+    ]
+    assert distinct_event_sequences(results) == 3
+
+
+def test_compact_initial_conditions_extracts_or_returns_none() -> None:
+    assert compact_initial_conditions({}) is None
+    assert compact_initial_conditions({"initial_conditions": None}) is None
+    info = {
+        "initial_conditions": {
+            "range_km": 76.294,
+            "bearing_deg": 232.44,
+            "blue": {"heading_deg": 213.21, "altitude_m": 6750.4, "speed_mps": 301.74},
+            "red": {"heading_deg": 23.89, "altitude_m": 4526.2, "speed_mps": 281.16},
+        }
+    }
+    assert compact_initial_conditions(info) == {
+        "range_km": 76.29,
+        "bearing_deg": 232.4,
+        "blue_heading_deg": 213.2,
+        "red_heading_deg": 23.9,
+        "blue_alt_m": 6750,
+        "red_alt_m": 4526,
+        "blue_speed_mps": 301.7,
+        "red_speed_mps": 281.2,
+    }

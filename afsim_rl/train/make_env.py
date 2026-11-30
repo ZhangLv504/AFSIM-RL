@@ -47,20 +47,25 @@ def prepare_scenario(opponent: str) -> Path:
     return variant_path
 
 
-def make_env(scenario_path: Path, max_steps: int, seed: int):
+DEFAULT_INIT_PROFILE = "design"
+"""训练/评估默认按 seed 随机化初始态势；``fixed`` 仅用于复现旧的固定开局实验。"""
+
+
+def make_env(scenario_path: Path, max_steps: int, seed: int, init_profile: str = DEFAULT_INIT_PROFILE):
     """返回可被 ``SubprocVecEnv`` 序列化的环境工厂。
 
     Args:
         scenario_path: ``prepare_scenario`` 产出的场景路径。
         max_steps: 单局最大决策步数。
         seed: 该 worker 的固定种子。
+        init_profile: 初始态势采样档位（见 ``afsim_rl.scenario.initial_conditions``）。
 
     Returns:
         无参工厂，调用后返回已完成 ``reset`` 的环境。
     """
 
     def _init() -> AfsimAirCombatEnv:
-        env = AfsimAirCombatEnv(scenario_path=scenario_path, max_steps=max_steps)
+        env = AfsimAirCombatEnv(scenario_path=scenario_path, max_steps=max_steps, init_profile=init_profile)
         env.reset(seed=seed)
         return env
 
