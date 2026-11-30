@@ -34,6 +34,105 @@ radar_signature RL_SRM_RADAR_SIGNATURE
    constant 1 m^2
 end_radar_signature
 
+# 战斗机 RCS：公开资料量级（5 m^2），仅用于让真实雷达有可探测目标。
+radar_signature RL_FIGHTER_RADAR_SIGNATURE
+   constant 5 m^2
+end_radar_signature
+
+antenna_pattern RL_SEARCH_ANTENNA
+   circular_pattern
+      beamwidth      3.0 deg
+      peak_gain     30.0 dB
+      minimum_gain -10.0 dB
+   end_circular_pattern
+end_antenna_pattern
+
+antenna_pattern RL_ESM_ANTENNA
+   genap_pattern
+      peak_gain              30.0 dB
+      aperture_shape         circular
+      azimuth_distribution   cosine
+      azimuth_beamwidth      3.0 deg
+      azimuth_exponent       1.0
+      elevation_distribution cosine
+      elevation_beamwidth    3.0 deg
+      elevation_exponent     1.0
+      minimum_gain          -5.0 dB
+   end_antenna_pattern
+
+# 真实机载搜索雷达（X 波段）；1 m^2 目标探测距离 100 km。
+sensor RL_SEARCH_RADAR WSF_RADAR_SENSOR
+   mode_template
+      frame_time 1.0 sec
+      scan_mode azimuth_and_elevation
+      azimuth_scan_limits  -60.0 deg 60.0 deg
+      elevation_scan_limits -10.0 deg 10.0 deg
+      azimuth_field_of_view  -60.0 deg 60.0 deg
+      elevation_field_of_view -10.0 deg 10.0 deg
+      transmitter
+         antenna_pattern RL_SEARCH_ANTENNA
+         power                1000.0 W
+         frequency            10.0 GHz
+         pulse_repetition_interval 3.3 usec
+         pulse_width          1.0 usec
+      end_transmitter
+      receiver
+         bandwidth 1.0 MHz
+      end_receiver
+      one_m2_detect_range 100.0 km
+      hits_to_establish_track 1 2
+      hits_to_maintain_track  1 3
+      reports_location
+      reports_velocity
+      reports_range
+      reports_bearing
+      reports_elevation
+      reports_side
+      reports_type
+   end_mode_template
+   mode SEARCH
+      frame_time 1.0 sec
+   end_mode
+   on
+   ignore_same_side
+   internal_link track_mgr
+end_sensor
+
+# 被动 RWR/ESM：只接收敌方雷达发射，用于「被照射告警」。
+sensor RL_RWR WSF_ESM_SENSOR
+   on
+   slew_mode fixed
+   initial_mode SEARCH
+   mode_template
+      frame_time 1.0 sec
+      maximum_range 300.0 km
+      scan_mode azimuth_and_elevation
+      azimuth_scan_limits  -180.0 deg 180.0 deg
+      elevation_scan_limits -90.0 deg 90.0 deg
+      azimuth_field_of_view  -180.0 deg 180.0 deg
+      elevation_field_of_view -90.0 deg 90.0 deg
+      receiver
+         antenna_pattern RL_ESM_ANTENNA
+      end_receiver
+      frequency_band 8.0 GHz 12.0 GHz
+      detection_sensitivities
+         frequency 8.0 GHz  -70.0 dBW
+         frequency 12.0 GHz -70.0 dBW
+      end_detection_sensitivities
+      hits_to_establish_track 1 2
+      hits_to_maintain_track  1 3
+      reports_location
+      reports_bearing
+      reports_elevation
+      reports_frequency
+      reports_type
+      reports_side
+   end_mode_template
+   mode SEARCH
+      frame_time 1.0 sec
+   end_mode
+end_sensor
+
 aero RL_SRM_AERO WSF_AERO
    mach_and_cd 0.0 1.35
    mach_and_cd 0.8 1.35
@@ -176,22 +275,12 @@ platform_type RL_BLUE_FIGHTER WSF_PLATFORM
       end_route
    end_mover
 
-   sensor search_sensor WSF_GEOMETRIC_SENSOR
-      mode search
-         frame_time 1.0 sec
-         maximum_range 200 km
-         azimuth_field_of_view   -180 deg 180 deg
-         elevation_field_of_view  -90 deg  90 deg
-         reports_range
-         reports_bearing
-         reports_elevation
-         reports_velocity
-         reports_side
-         reports_type
-      end_mode
-      on
-      ignore_same_side
-      internal_link track_mgr
+   radar_signature RL_FIGHTER_RADAR_SIGNATURE
+
+   sensor search_sensor RL_SEARCH_RADAR
+   end_sensor
+
+   sensor rwr RL_RWR
    end_sensor
 
    processor track_mgr WSF_TRACK_PROCESSOR
@@ -218,22 +307,12 @@ platform_type RL_RED_FIGHTER WSF_PLATFORM
       end_route
    end_mover
 
-   sensor search_sensor WSF_GEOMETRIC_SENSOR
-      mode search
-         frame_time 1.0 sec
-         maximum_range 200 km
-         azimuth_field_of_view   -180 deg 180 deg
-         elevation_field_of_view  -90 deg  90 deg
-         reports_range
-         reports_bearing
-         reports_elevation
-         reports_velocity
-         reports_side
-         reports_type
-      end_mode
-      on
-      ignore_same_side
-      internal_link track_mgr
+   radar_signature RL_FIGHTER_RADAR_SIGNATURE
+
+   sensor search_sensor RL_SEARCH_RADAR
+   end_sensor
+
+   sensor rwr RL_RWR
    end_sensor
 
    processor track_mgr WSF_TRACK_PROCESSOR
@@ -269,6 +348,7 @@ rl_bridge
    platform      BLUE1
    target        RED1
    sensor        search_sensor
+   esm           rwr
    weapon        aam
    opponent_platform   RED1
    opponent_weapon     aam

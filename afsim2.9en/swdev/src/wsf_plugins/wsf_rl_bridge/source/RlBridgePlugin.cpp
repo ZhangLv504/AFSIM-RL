@@ -73,6 +73,15 @@ struct InputData
    // M1.0：控制通道
    int         mPort          = 0;    //!< 本地 TCP 端口（0 = 纯被动探针模式）
    std::string mHost          = "127.0.0.1";
+
+   // M1.3：告警源
+   std::string mEsmName       = "";   //!< RWR/ESM 组件名（空表示无被动告警）
+
+   // M1.2：对手简化规则（L1 占位）
+   std::string mOpponentPlatform     = "";      //!< 对手平台名（空则用 mTarget）
+   std::string mOpponentWeapon       = "";      //!< 对手武器组件名（空表示对手不开火）
+   double      mOpponentFireRange    = 60000.0; //!< 对手开火距离（米）
+   double      mOpponentFireInterval = 5.0;     //!< 对手连发间隔（秒）
 };
 
 //! 观测/动作维度（与 protocol/obs_action_spec.json 对齐）
@@ -238,6 +247,7 @@ private:
    double                          mLastHeading    = 0.0;
    double                          mLastAlt        = 0.0;
    double                          mLastSpeed      = 0.0;
+   double                          mOpponentNextFireTime = -1.0;
 
    // 事件采集（M0 Exit Criteria 2：事件序列可复现）
    std::vector<std::string>                                                                    mPendingEvents;
@@ -543,6 +553,36 @@ WsfEvent::EventDisposition SimulationExtension::OnStep(double aSimTime)
          if ((std::fabs(east) > cBATTLEFIELD_HALF_M) || (std::fabs(north) > cBATTLEFIELD_HALF_M))
          {
             SetTerminalEvent(aSimTime, "OUT_OF_BOUNDS", mData.mPlatform, "out_of_bounds");
+         }
+      }
+   }
+
+   // ---- 对手简化规则（L1 占位）：有航迹且进入射程时按固定间隔发射 ----
+   if (!mData.mOpponentWeapon.empty())
+   {
+      const std::string opponentName =
+         mData.mOpponentPlatform.empty() ? mData.mTarget : mData.mOpponentPlatform;
+      WsfPlatform* opponentPtr = simulation.GetPlatformByName(WsfStringId(opponentName.c_str()));
+      if (opponentPtr != nullptr)
+      {
+         WsfWeapon* opponentWeaponPtr =
+            opponentPtr->GetComponent<WsfWeapon>(WsfStringId(mData.mOpponentWeapon.c_str()));
+         if (opponentWeaponPtr != nullptr)
+         {
+            auto& opponentTracks = opponentPtr->GetMasterTrackList();
+            WsfLocalTrack* opponentTrackPtr =
+               (opponentTracks.GetTrackCount() > 0) ? opponentTracks.GetTrackEntry(0) : nullptr;
+            const bool inRange = (opponentTrackPtr != nullptr) && opponentTrackPtr->RangeValid() &&
+                                 (opponentTrackPtr->GetRange() <= mData.mOpponentFireRange);
+            if (inRange && (aSimTime >= mOpponentNextFireTime))
+            {
+               const WsfWeapon::FireResult fireResult = opponentWeaponPtr->Fire(
+                  aSimTime, WsfWeapon::FireTarget(opponentTrackPtr), WsfWeapon::FireOptions());
+               if (fireResult)
+               {
+                  mOpponentNextFireTime = aSimTime + mData.mOpponentFireInterval;
+               }
+            }
          }
       }
    }
@@ -911,22 +951,36 @@ void SimulationExtension::BuildObservation(double* aObs)
       aObs[23] = Clamp((simulation.GetSimTime() - trackPtr->GetUpdateTime()) / cTRACK_AGE_MAX_S, 0.0, 1.0);
    }
 
-   // 威胁槽位（近似 MAWS）：敌方平台中最近的 2 个，按距离升序固定顺序
+   // 威胁槽位：只统计敌方「导弹」类平台（来袭威胁），按距离升序取前 2 个。
    struct ThreatInfo
    {
-      double mRange        = 0.0;
+      double mRange         = 0.0;
       double mSinRelBearing = 0.0;
       double mCosRelBearing = 0.0;
-      double mClosure      = 0.0;
+      double mClosure       = 0.0;
    };
    std::vector<ThreatInfo> threats;
    bool                    warning = false;
 
+   // 告警：只信 RWR/ESM 的被动探测结果（敌方雷达开机并被接收到才置 1）
+   if (!mData.mEsmName.empty())
+   {
+      WsfSensor* esmPtr = platformPtr->GetComponent<WsfSensor>(WsfStringId(mData.mEsmName.c_str()));
+      if (esmPtr != nullptr)
+      {
+         WsfTrackList esmTracks;
+         esmPtr->GetActiveTrackList(esmTracks);
+         warning = (esmTracks.GetTrackCount() > 0);
+      }
+   }
+
+   const WsfStringId missileCategory("missile");
    for (size_t i = 0; i < simulation.GetPlatformCount(); ++i)
    {
       WsfPlatform* otherPtr = simulation.GetPlatformEntry(i);
       if ((otherPtr == nullptr) || (otherPtr == platformPtr) ||
-          (otherPtr->GetSideId() == platformPtr->GetSideId()))
+          (otherPtr->GetSideId() == platformPtr->GetSideId()) ||
+          (!otherPtr->IsCategoryMember(missileCategory)))
       {
          continue;
       }
@@ -945,10 +999,6 @@ void SimulationExtension::BuildObservation(double* aObs)
       {
          continue;
       }
-      if (range < 25000.0)
-      {
-         warning = true;
-      }
 
       double otherVelWCS[3] = {0.0, 0.0, 0.0};
       double otherVelEnu[3] = {0.0, 0.0, 0.0};
@@ -956,7 +1006,7 @@ void SimulationExtension::BuildObservation(double* aObs)
       WcsVectorToEnu(lat * cDEG, lon * cDEG, otherVelWCS, otherVelEnu);
 
       ThreatInfo info;
-      info.mRange         = range;
+      info.mRange          = range;
       const double bearing = std::atan2(dx, dy);
       const double relBrg  = WrapPi(bearing - headingNED);
       info.mSinRelBearing  = std::sin(relBrg);
@@ -1335,6 +1385,26 @@ bool ScenarioExtension::ProcessInput(UtInput& aInput)
          else if (blockCommand == "sensor")
          {
             aInput.ReadValue(mData.mSensorName);
+         }
+         else if (blockCommand == "esm")
+         {
+            aInput.ReadValue(mData.mEsmName);
+         }
+         else if (blockCommand == "opponent_platform")
+         {
+            aInput.ReadValue(mData.mOpponentPlatform);
+         }
+         else if (blockCommand == "opponent_weapon")
+         {
+            aInput.ReadValue(mData.mOpponentWeapon);
+         }
+         else if (blockCommand == "opponent_fire_range")
+         {
+            aInput.ReadValueOfType(mData.mOpponentFireRange, UtInput::cLENGTH);
+         }
+         else if (blockCommand == "opponent_fire_interval")
+         {
+            aInput.ReadValueOfType(mData.mOpponentFireInterval, UtInput::cTIME);
          }
          else if (blockCommand == "weapon")
          {
