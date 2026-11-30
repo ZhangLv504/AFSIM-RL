@@ -352,8 +352,10 @@ rl_bridge
    weapon        aam
    opponent_platform   RED1
    opponent_weapon     aam
-   opponent_mode       l1
-   opponent_fire_range 60 km
+   opponent_mode        l2
+   opponent_evade_range 15 km
+   opponent_evade_style notch
+   opponent_fire_range  60 km
    max_steps     300
    terminate     true
 end_rl_bridge

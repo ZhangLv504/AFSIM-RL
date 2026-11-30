@@ -82,7 +82,9 @@ struct InputData
    std::string mOpponentWeapon       = "";      //!< 对手武器组件名（空表示对手不开火）
    double      mOpponentFireRange    = 60000.0; //!< 对手开火距离（米）
    double      mOpponentFireInterval = 5.0;     //!< 对手连发间隔（秒）
-   std::string mOpponentMode         = "";      //!< 对手行为档位："" 仅按距离发射，"l1" 追踪迎头 + 发射
+   std::string mOpponentMode         = "";      //!< 对手行为档位："" 仅按距离发射，"l1" 追踪迎头 + 发射，"l2" 增加规避
+   double      mOpponentEvadeRange   = 15000.0; //!< L2 规避触发半径（米）
+   std::string mOpponentEvadeStyle   = "notch";  //!< L2 规避样式：notch（垂直导弹方位）/ drag（背向）
 };
 
 //! 观测/动作维度（与 protocol/obs_action_spec.json 对齐）
@@ -558,18 +560,18 @@ WsfEvent::EventDisposition SimulationExtension::OnStep(double aSimTime)
       }
    }
 
-   // ---- 对手行为档位 L1：雷达已开机，有航迹时朝受控平台转向，保持迎头追踪 ----
-   if (mData.mOpponentMode == "l1")
+   // ---- 对手行为档位 L1/L2：有航迹时追踪受控平台；L2 在来袭导弹逼近时改为 Notch/置尾 ----
+   if ((mData.mOpponentMode == "l1") || (mData.mOpponentMode == "l2"))
    {
-      const std::string l1Name =
+      const std::string behaviorName =
          mData.mOpponentPlatform.empty() ? mData.mTarget : mData.mOpponentPlatform;
-      WsfPlatform* l1OpponentPtr = simulation.GetPlatformByName(WsfStringId(l1Name.c_str()));
-      WsfPlatform* l1TargetPtr   = simulation.GetPlatformByName(WsfStringId(mData.mPlatform.c_str()));
-      if ((l1OpponentPtr != nullptr) && (l1TargetPtr != nullptr) &&
-          (l1OpponentPtr->GetMasterTrackList().GetTrackCount() > 0))
+      WsfPlatform* behaviorOpponentPtr = simulation.GetPlatformByName(WsfStringId(behaviorName.c_str()));
+      WsfPlatform* behaviorTargetPtr   = simulation.GetPlatformByName(WsfStringId(mData.mPlatform.c_str()));
+      if ((behaviorOpponentPtr != nullptr) && (behaviorTargetPtr != nullptr) &&
+          (behaviorOpponentPtr->GetMasterTrackList().GetTrackCount() > 0))
       {
-         WsfMover* l1MoverPtr = l1OpponentPtr->GetMover();
-         if (l1MoverPtr != nullptr)
+         WsfMover* behaviorMoverPtr = behaviorOpponentPtr->GetMover();
+         if (behaviorMoverPtr != nullptr)
          {
             double oppLat = 0.0;
             double oppLon = 0.0;
@@ -577,17 +579,86 @@ WsfEvent::EventDisposition SimulationExtension::OnStep(double aSimTime)
             double tgtLat = 0.0;
             double tgtLon = 0.0;
             double tgtAlt = 0.0;
-            l1OpponentPtr->GetLocationLLA(oppLat, oppLon, oppAlt);
-            l1TargetPtr->GetLocationLLA(tgtLat, tgtLon, tgtAlt);
+            behaviorOpponentPtr->GetLocationLLA(oppLat, oppLon, oppAlt);
+            behaviorTargetPtr->GetLocationLLA(tgtLat, tgtLon, tgtAlt);
             const double dEast  = (tgtLon - oppLon) * cDEG * cEARTH_RADIUS_M * std::cos(oppLat * cDEG);
             const double dNorth = (tgtLat - oppLat) * cDEG * cEARTH_RADIUS_M;
             if ((std::fabs(dEast) > 1.0) || (std::fabs(dNorth) > 1.0))
             {
-               const double headingRad = std::atan2(dEast, dNorth);
-               l1MoverPtr->TurnToHeading(aSimTime, headingRad, 20.0, WsfPath::cTURN_DIR_SHORTEST);
-               if ((mStepIndex % 10) == 0)
+               const double cPI = 3.14159265358979323846;
+               double       desiredHeading = std::atan2(dEast, dNorth);
+               bool         evading        = false;
+
+               // L2：最近来袭导弹进入规避半径时，改为 Notch（垂直导弹方位）或置尾（背向）
+               if (mData.mOpponentMode == "l2")
                {
-                  std::cout << "[rl_bridge] L1 track: turn to " << (headingRad / cDEG) << " deg\n";
+                  const WsfStringId missileCategory("missile");
+                  WsfPlatform*      nearestMissilePtr = nullptr;
+                  double            nearestRange      = mData.mOpponentEvadeRange;
+                  for (size_t i = 0; i < simulation.GetPlatformCount(); ++i)
+                  {
+                     WsfPlatform* candidatePtr = simulation.GetPlatformEntry(i);
+                     if ((candidatePtr == nullptr) || (candidatePtr == behaviorOpponentPtr) ||
+                         (candidatePtr->GetSideId() == behaviorOpponentPtr->GetSideId()) ||
+                         (!candidatePtr->IsCategoryMember(missileCategory)))
+                     {
+                        continue;
+                     }
+                     double candLat = 0.0;
+                     double candLon = 0.0;
+                     double candAlt = 0.0;
+                     candidatePtr->GetLocationLLA(candLat, candLon, candAlt);
+                     const double candEast  = (candLon - oppLon) * cDEG * cEARTH_RADIUS_M * std::cos(oppLat * cDEG);
+                     const double candNorth = (candLat - oppLat) * cDEG * cEARTH_RADIUS_M;
+                     const double candRange = std::sqrt((candEast * candEast) + (candNorth * candNorth));
+                     if (candRange < nearestRange)
+                     {
+                        nearestRange      = candRange;
+                        nearestMissilePtr = candidatePtr;
+                     }
+                  }
+                  if (nearestMissilePtr != nullptr)
+                  {
+                     double missLat = 0.0;
+                     double missLon = 0.0;
+                     double missAlt = 0.0;
+                     nearestMissilePtr->GetLocationLLA(missLat, missLon, missAlt);
+                     const double missEast  = (missLon - oppLon) * cDEG * cEARTH_RADIUS_M * std::cos(oppLat * cDEG);
+                     const double missNorth = (missLat - oppLat) * cDEG * cEARTH_RADIUS_M;
+                     const double bearingToMissile = std::atan2(missEast, missNorth);
+
+                     double currentHeading = 0.0;
+                     double currentPitch   = 0.0;
+                     double currentRoll    = 0.0;
+                     behaviorOpponentPtr->GetOrientationNED(currentHeading, currentPitch, currentRoll);
+
+                     if (mData.mOpponentEvadeStyle == "drag")
+                     {
+                        desiredHeading = WrapPi(bearingToMissile + cPI);
+                     }
+                     else
+                     {
+                        const double leftHeading  = WrapPi(bearingToMissile + (cPI / 2.0));
+                        const double rightHeading = WrapPi(bearingToMissile - (cPI / 2.0));
+                        const double leftDelta    = std::fabs(WrapPi(leftHeading - currentHeading));
+                        const double rightDelta   = std::fabs(WrapPi(rightHeading - currentHeading));
+                        desiredHeading            = (leftDelta <= rightDelta) ? leftHeading : rightHeading;
+                     }
+                     evading = true;
+                     if ((mStepIndex % 10) == 0)
+                     {
+                        std::cout << "[rl_bridge] L2 evade: missile range=" << std::fixed << std::setprecision(0)
+                                  << nearestRange << " m, turn to " << std::setprecision(1)
+                                  << (desiredHeading / cDEG) << " deg\n";
+                     }
+                  }
+               }
+
+               behaviorMoverPtr->TurnToHeading(aSimTime, desiredHeading, 20.0, WsfPath::cTURN_DIR_SHORTEST);
+               if (!evading && ((mStepIndex % 10) == 0))
+               {
+                  std::cout << "[rl_bridge] " << mData.mOpponentMode << " track: turn to "
+                            << (desiredHeading / cDEG) << " deg\n";
                }
             }
          }
@@ -1446,6 +1517,14 @@ bool ScenarioExtension::ProcessInput(UtInput& aInput)
          else if (blockCommand == "opponent_mode")
          {
             aInput.ReadValue(mData.mOpponentMode);
+         }
+         else if (blockCommand == "opponent_evade_range")
+         {
+            aInput.ReadValueOfType(mData.mOpponentEvadeRange, UtInput::cLENGTH);
+         }
+         else if (blockCommand == "opponent_evade_style")
+         {
+            aInput.ReadValue(mData.mOpponentEvadeStyle);
          }
          else if (blockCommand == "weapon")
          {
