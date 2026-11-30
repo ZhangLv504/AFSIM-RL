@@ -1,0 +1,278 @@
+# ****************************************************************************
+# AFSIMRL 1v1 真实制导空空弹基线场景（M1.2）
+#
+# 用途：AfsimAirCombatEnv 的默认交战场景。蓝方由 RL 动作驱动，红方由插件的
+#      简化规则对手驱动（L1 占位）。
+#
+# 与本文件的关系说明：
+#   - 导弹的 mover/guidance/fuse 参数取自公开文献与引擎示例中的公开数值，
+#     本文件已按项目自建模板重写，不包含任何受控声明或官方射表。
+#   - 导引头使用 WSF_PERFECT_TRACKER（目标真值）近似红外成像导引，
+#     对应能力标记为 approximated；射程包线由 RL 侧掩码（60 km）约束。
+#   - 传感器暂用 WSF_GEOMETRIC_SENSOR（确定性强、与 M1 验收口径一致），
+#     真实雷达模型是下一片的工作，见 Doc/M1-协议实现说明.md。
+#
+# 本文件自包含：不 include 任何外部文件，可被复制到任意 run_dir 后直接运行。
+# ****************************************************************************
+
+end_time 121.000 sec
+multi_threading false
+random_seed 1
+
+# ---------------------------------------------------------------------------
+# 特征与气动
+# ---------------------------------------------------------------------------
+infrared_signature RL_SRM_IR_SIGNATURE
+   constant 1 watts/steradian
+end_infrared_signature
+
+optical_signature RL_SRM_OPTICAL_SIGNATURE
+   constant 1 m^2
+end_optical_signature
+
+radar_signature RL_SRM_RADAR_SIGNATURE
+   constant 1 m^2
+end_radar_signature
+
+aero RL_SRM_AERO WSF_AERO
+   mach_and_cd 0.0 1.35
+   mach_and_cd 0.8 1.35
+   mach_and_cd 1.0 1.85
+   mach_and_cd 1.2 2.0
+   mach_and_cd 1.5 1.8
+   mach_and_cd 2.0 1.65
+   mach_and_cd 3.0 1.2
+   mach_and_cd 4.0 1.0
+   reference_area 0.13635 ft2
+   cl_max 10.0
+   aspect_ratio 17.7
+   oswalds_factor 0.9
+end_aero
+
+antenna_pattern RL_SRM_SEEKER_ANTENNA
+   circular_pattern
+      beamwidth      6.0 deg
+      peak_gain     30.0 dB
+      minimum_gain -10.0 dB
+   end_circular_pattern
+end_antenna_pattern
+
+sensor RL_IR_SEEKER WSF_RADAR_SENSOR
+   off
+   ignore_domain land
+   ignore_domain subsurface
+   selection_mode single
+   initial_mode SEARCH
+   slew_mode azimuth_and_elevation
+   azimuth_slew_limits -45 deg 45 deg
+   elevation_slew_limits -45 deg 45 deg
+   mode_template
+      scan_mode azimuth_and_elevation
+      azimuth_scan_limits -90 deg 90 deg
+      elevation_scan_limits -90 deg 90 deg
+      frame_time 1.0 sec
+      transmitter
+         antenna_pattern RL_SRM_SEEKER_ANTENNA
+         power 1.0 kW
+         frequency 10.0 GHz
+         pulse_repetition_interval 3.3 usec
+         pulse_width 1.0 usec
+      end_transmitter
+      receiver
+         bandwidth 1 MHz
+      end_receiver
+      one_m2_detect_range 50.0 km
+      hits_to_establish_track 1 2
+      hits_to_maintain_track 1 3
+      reports_location
+      reports_velocity
+      reports_iff
+      track_quality 1.0
+   end_mode_template
+   mode SEARCH
+      frame_time 0.1 sec
+   end_mode
+end_sensor
+
+# ---------------------------------------------------------------------------
+# 导弹平台：制导计算机 + 完美跟踪器 + 近炸引信
+# ---------------------------------------------------------------------------
+platform_type RL_SRM_IR_MISSILE WSF_PLATFORM
+   category missile
+
+   infrared_signature RL_SRM_IR_SIGNATURE
+   optical_signature  RL_SRM_OPTICAL_SIGNATURE
+   radar_signature    RL_SRM_RADAR_SIGNATURE
+
+   mover WSF_GUIDED_MOVER
+      total_mass       188.0 lbm
+      fuel_mass         61.0 lbm
+      specific_impulse 222.0 sec
+      thrust          2700.0 lbf
+      thrust_duration    5.1 sec
+      update_interval    0.1 sec
+      aero RL_SRM_AERO
+   end_mover
+
+   processor autopilot WSF_GUIDANCE_COMPUTER
+      proportional_navigation_gain 30.0
+      velocity_pursuit_gain        30.0
+      g_bias                        1.0
+      maximum_commanded_g          40.0 g
+      update_interval               0.1 sec
+   end_processor
+
+   processor seeker WSF_PERFECT_TRACKER
+      update_interval 0.1 sec
+   end_processor
+
+   processor fuse WSF_AIR_TARGET_FUSE
+      max_time_of_flight_to_detonate 120.0 sec
+   end_processor
+
+   sensor seeker RL_IR_SEEKER
+      off
+      internal_link data_mgr
+   end_sensor
+
+   comm uplink WSF_COMM_TRANSCEIVER
+      network_name weapons_subnet
+      internal_link data_mgr
+   end_comm
+
+   processor data_mgr WSF_TRACK_PROCESSOR
+      master_track_processor
+      fused_track_reporting on
+      purge_interval 60.0 sec
+   end_processor
+
+   script void on_platform_deleted()
+      if (PLATFORM.Commander().IsValid())
+      {
+         PLATFORM.Commander().UplinkProcessor().StopUplinking(PLATFORM);
+      }
+   end_script
+end_platform_type
+
+weapon_effects RL_SRM_IR_EFFECT WSF_GRADUATED_LETHALITY
+   radius_and_pk 10.0 m 0.5
+end_weapon_effects
+
+weapon RL_SRM_IR_MISSILE WSF_EXPLICIT_WEAPON
+   launched_platform_type RL_SRM_IR_MISSILE
+   launch_delta_v        10.0 0.0 0.0 m/s
+   weapon_effects        RL_SRM_IR_EFFECT
+end_weapon
+
+# ---------------------------------------------------------------------------
+# 蓝方机型：RL 受控平台（无任何自动交战处理器）
+# ---------------------------------------------------------------------------
+platform_type RL_BLUE_FIGHTER WSF_PLATFORM
+   mover WSF_AIR_MOVER
+      update_interval 1.0 sec
+      route
+         position 39:00:00n 116:00:00e altitude 8000 m speed 250 m/s
+         position 40:00:00n 116:00:00e altitude 8000 m speed 250 m/s
+      end_route
+   end_mover
+
+   sensor search_sensor WSF_GEOMETRIC_SENSOR
+      mode search
+         frame_time 1.0 sec
+         maximum_range 200 km
+         azimuth_field_of_view   -180 deg 180 deg
+         elevation_field_of_view  -90 deg  90 deg
+         reports_range
+         reports_bearing
+         reports_elevation
+         reports_velocity
+         reports_side
+         reports_type
+      end_mode
+      on
+      ignore_same_side
+      internal_link track_mgr
+   end_sensor
+
+   processor track_mgr WSF_TRACK_PROCESSOR
+      master_track_processor
+      update_interval     1.0 sec
+      purge_interval     60.0 sec
+      drop_after_inactive 30.0 sec
+   end_processor
+
+   weapon aam RL_SRM_IR_MISSILE
+      quantity 4
+   end_weapon
+end_platform_type
+
+# ---------------------------------------------------------------------------
+# 红方机型：L1 占位对手（探测 + 武器，交战时机由插件规则控制）
+# ---------------------------------------------------------------------------
+platform_type RL_RED_FIGHTER WSF_PLATFORM
+   mover WSF_AIR_MOVER
+      update_interval 1.0 sec
+      route
+         position 39:13:00n 116:00:00e altitude 8000 m speed 250 m/s
+         position 38:13:00n 116:00:00e altitude 8000 m speed 250 m/s
+      end_route
+   end_mover
+
+   sensor search_sensor WSF_GEOMETRIC_SENSOR
+      mode search
+         frame_time 1.0 sec
+         maximum_range 200 km
+         azimuth_field_of_view   -180 deg 180 deg
+         elevation_field_of_view  -90 deg  90 deg
+         reports_range
+         reports_bearing
+         reports_elevation
+         reports_velocity
+         reports_side
+         reports_type
+      end_mode
+      on
+      ignore_same_side
+      internal_link track_mgr
+   end_sensor
+
+   processor track_mgr WSF_TRACK_PROCESSOR
+      master_track_processor
+      update_interval     1.0 sec
+      purge_interval     60.0 sec
+      drop_after_inactive 30.0 sec
+   end_processor
+
+   weapon aam RL_SRM_IR_MISSILE
+      quantity 4
+   end_weapon
+end_platform_type
+
+# ---------------------------------------------------------------------------
+# 部署
+# ---------------------------------------------------------------------------
+platform BLUE1 RL_BLUE_FIGHTER
+   side blue
+   heading 0 deg
+end_platform
+
+platform RED1 RL_RED_FIGHTER
+   side red
+   heading 180 deg
+end_platform
+
+# ---------------------------------------------------------------------------
+# 插件参数（host/port 由 WSF_RL_HOST / WSF_RL_PORT 环境变量注入）
+# ---------------------------------------------------------------------------
+rl_bridge
+   step_interval 1.0 sec
+   platform      BLUE1
+   target        RED1
+   sensor        search_sensor
+   weapon        aam
+   opponent_platform   RED1
+   opponent_weapon     aam
+   opponent_fire_range 60 km
+   max_steps     300
+   terminate     true
+end_rl_bridge

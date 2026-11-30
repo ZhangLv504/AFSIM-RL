@@ -45,6 +45,7 @@ v1.0 规划采用“先在 Python 侧封装一次性完整仿真（`step()` = �
   - 多进程并行采样训练（`SubprocVecEnv`）、基线对比与 `ONNX` 导出校验；
   - 面向 Java / Python / Cesium 的异步态势推流通道与离线 CZML 转换工具。
 - **范围外**：
+  - 修改、删除或在仓库内提交同级 `AfsimLangGraph/` 的任何内容（它是**只读借鉴源**：由其他项目维护并在别处修改；需要借鉴的模板/规则先复制到本项目再改）；
   - 修改 AFSIM 2.9 引擎核心源码或重新全量编译 AFSIM 引擎；
   - 使用 HLA 或 UCI/ActiveMQ（文档标注 `CUI//REL TO USA ONLY`）作为通用 RL 主通道；
   - 直接复用含 `CUI//REL TO USA ONLY` 声明的官方 `demos/air_to_air/` 脚本作为训练/交付资产；
@@ -436,6 +437,7 @@ D:/AiProjs/TwoProjs/CustomProjs/AFSIMRL/
 | C++ 同步阻塞导致训练吞吐低 | 样本采样慢 | 训练模式关闭 `.evt` / `.aer` 与态势推流，采用 `-es` 全速 + `SubprocVecEnv` 多核并发；若 TCP RTT 超预算，通过 `ITransport` 切换为 Windows 共享内存（`CreateFileMapping`），必要时 M2 后切 MsgPack |
 | 跨语言特征口径不一致 | 换 Java/Python/Cesium 后端后策略退化 | 强制共用 `protocol/obs_action_spec.json` 与 `model_bundle/`，M2/M3 设数值一致性硬门禁 |
 | Sim-to-Sim 参数漂移 | 修改平台/武器参数后旧模型失效 | 模型 `metadata.json` 绑定引擎与场景模板版本号，底层物理参数变更必须重新评估或微调 |
+| 误改上游 `AfsimLangGraph/` | 污染其他项目正在维护的仓库，破坏其施工纪律与提交历史 | 该目录在本项目中**只读**：禁止新增/修改/删除文件，禁止在其仓库提交；只允许读源码与文档作借鉴，M4 适配器只读其产物 |
 
 ### 10.3 合规红线（不可突破）
 
