@@ -78,3 +78,16 @@
 216 次运行的两条采样记录均与本轮串行基准一致。本轮串行基准与上节 96 辆组的记录也一致。四进程在当前机器与测试配置中取得了最高吞吐。任何运行失败或记录与串行基准不一致时，对应批次从吞吐统计中排除，整次探针以非零状态退出。
 
 逐批数据默认写入 `workspace/v3_m0a/mobility_parallel_benchmark.json`。
+
+## 一键回归与验收摘要
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.v3_m0a_mobility_regression
+.\.venv\Scripts\python.exe -m tools.v3_m0a_mobility_regression --profile full
+```
+
+默认 `quick` 模式保留相同检查和载具规模，缩短重复运行次数。完整模式共启动 297 次引擎进程，沿用本页各基准的运行次数。汇总依次记录路线覆盖与恢复、重复运行、规模和并行四项结果，并比较单次和重复探针的记录，以及规模测试中 96 辆组与并行测试串行组的采样。
+
+每次运行在 `workspace/v3_m0a/regression/` 下生成独立目录，包含 `summary.json`、各检查的 JSON 报告和日志。检查失败时，汇总标出报告字段及可用的运行或批内编号，退出码为 2。跨报告检查在对应探针失败时标为 `SKIPPED`。
+
+此入口覆盖无武装场景脚本的四项验证。C++ 插件与脚本之间的指令交接仍属于待验证项。

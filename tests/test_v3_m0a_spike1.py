@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from tools.v3_m0a_mobility_parallel import summarize_batch
+from tools.v3_m0a_mobility_regression import locate_failure
 from tools.v3_m0a_mobility_scale import analyze_output
 from tools.v3_m0a_spike1 import check_motion_behavior, parse_marker_line, summarize, summarize_repeats
 
@@ -150,3 +151,19 @@ def test_parallel_batch_reports_throughput_only_when_every_run_matches_serial() 
     assert partial["runs_per_second"] is None
     assert partial["differences"] == [{"episode": 2, "records": records[::-1]}]
     assert partial["failures"][0]["episode"] == 3
+
+
+def test_regression_points_to_failed_run_and_parallel_episode() -> None:
+    repeat = {"benchmark": {"failed_runs": [{"run": 7}]}}
+    assert locate_failure("repeat", repeat) == "$.benchmark.failed_runs[0] (run=7)"
+
+    valid_batch = {"failures": [], "differences": [], "records_match_serial": True}
+    valid_group = {"batches": [valid_batch], "records_match_serial": True}
+    parallel = {
+        "groups": {
+            "1": valid_group,
+            "2": valid_group,
+            "4": {"batches": [valid_batch, {"failures": [{"episode": 8}]}]},
+        },
+    }
+    assert locate_failure("parallel", parallel) == "$.groups.4.batches[1].failures[0] (episode=8)"
