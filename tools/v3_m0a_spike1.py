@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import statistics
 import subprocess
 import time
 from pathlib import Path
@@ -164,62 +166,132 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def run_probe(mission: Path, scenario: Path, cwd: Path, timeout: float) -> dict[str, Any]:
+    started = time.perf_counter()
+    try:
+        completed = subprocess.run(
+            [str(mission), "-es", str(scenario)],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        returncode, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
+    except (OSError, subprocess.TimeoutExpired) as error:
+        returncode, stdout, stderr = None, "", str(error)
+
+    wall_seconds = time.perf_counter() - started
+    records = parse_records(stdout)
+    if returncode != 0 or stderr.strip():
+        print(stdout[-4000:])
+        print(stderr[-4000:])
+    return {
+        "scenario": str(scenario),
+        "mission": str(mission),
+        "returncode": returncode,
+        "wall_seconds": round(wall_seconds, 6),
+        "stderr": stderr,
+        "records": records,
+        **summarize(records),
+    }
+
+
+def probe_exit_code(result: dict[str, Any]) -> int:
+    if result["returncode"] != 0 or result["stderr"].strip():
+        return 2
+    if not all(value for key, value in result["checks"].items() if key != "missing_samples"):
+        return 3
+    return 0
+
+
+def summarize_repeats(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """比较结构化记录和顺序，并汇总通过检查的运行耗时。"""
+
+    reference = runs[0]["records"]
+    first_passed = probe_exit_code(runs[0]) == 0
+    failed_runs = []
+    different_runs = []
+    times = []
+    for run_number, result in enumerate(runs, start=1):
+        exit_code = probe_exit_code(result)
+        if exit_code:
+            failed_runs.append({"run": run_number, "exit_code": exit_code, "result": result})
+            continue
+        times.append(result["wall_seconds"])
+        if first_passed and result["records"] != reference:
+            different_runs.append({"run": run_number, "records": result["records"]})
+
+    ordered = sorted(times)
+    timing = None
+    if ordered:
+        timing = {
+            "min": ordered[0],
+            "median": statistics.median(ordered),
+            "p95": ordered[math.ceil(0.95 * len(ordered)) - 1],
+            "max": ordered[-1],
+            "samples": times,
+        }
+    return {
+        "attempts": len(runs),
+        "passed_runs": len(times),
+        "records_identical": not failed_runs and not different_runs,
+        "failed_runs": failed_runs,
+        "different_runs": different_runs,
+        "wall_seconds": timing,
+    }
+
+
 def main() -> int:
     project_root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--mission",
-        type=Path,
-        default=project_root / "afsim2.9en" / "bin" / "mission.exe",
-    )
+    parser.add_argument("--mission", type=Path, default=project_root / "afsim2.9en" / "bin" / "mission.exe")
     parser.add_argument(
         "--scenario",
         type=Path,
         default=project_root / "scenarios" / "joint_air_ground" / "m0a_spike1_motion_arbitration.txt",
     )
-    parser.add_argument(
-        "--out",
-        type=Path,
-        default=project_root / "workspace" / "v3_m0a" / "spike1_motion_arbitration.json",
-    )
-    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--out", type=Path, help="JSON 报告路径")
+    parser.add_argument("--timeout", type=float, default=30.0, help="每次运行的进程超时，单位秒")
+    parser.add_argument("--repeat", type=int, default=1, help="串行启动次数，使用同一场景与种子")
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat 必须大于等于 1")
+    if args.timeout <= 0 or not math.isfinite(args.timeout):
+        parser.error("--timeout 必须是有限正数")
 
-    started = time.perf_counter()
-    completed = subprocess.run(
-        [str(args.mission.resolve()), "-es", str(args.scenario.resolve())],
-        cwd=project_root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=args.timeout,
-        check=False,
+    mission, scenario = args.mission.resolve(), args.scenario.resolve()
+    runs = [run_probe(mission, scenario, project_root, args.timeout) for _ in range(args.repeat)]
+    result = runs[0].copy()
+    name = "spike1_motion_arbitration.json"
+    benchmark = None
+    if args.repeat > 1:
+        name = "spike1_motion_arbitration_benchmark.json"
+        benchmark = summarize_repeats(runs)
+        result["benchmark"] = benchmark
+
+    out = args.out or project_root / "workspace" / "v3_m0a" / name
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if benchmark is None:
+        print(json.dumps(result["checks"], ensure_ascii=False, indent=2))
+        print(f"records={len(result['records'])} wall_seconds={result['wall_seconds']:.3f} out={out}")
+        return probe_exit_code(result)
+
+    print(
+        f"runs={benchmark['passed_runs']}/{benchmark['attempts']} "
+        f"records_identical={benchmark['records_identical']} out={out}"
     )
-    wall_seconds = time.perf_counter() - started
-    records = parse_records(completed.stdout)
-    summary = summarize(records)
-    result = {
-        "scenario": str(args.scenario.resolve()),
-        "mission": str(args.mission.resolve()),
-        "returncode": completed.returncode,
-        "wall_seconds": round(wall_seconds, 6),
-        "stderr": completed.stderr,
-        "records": records,
-        **summary,
-    }
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    print(json.dumps(result["checks"], ensure_ascii=False, indent=2))
-    print(f"records={len(records)} wall_seconds={wall_seconds:.3f} out={args.out}")
-
-    checks = result["checks"]
-    if completed.returncode != 0 or completed.stderr.strip():
-        print(completed.stdout[-4000:])
-        print(completed.stderr[-4000:])
+    timing = benchmark["wall_seconds"]
+    if timing is not None:
+        print(f"wall_seconds median={timing['median']:.3f} p95={timing['p95']:.3f} max={timing['max']:.3f}")
+    exit_codes = {probe_exit_code(run) for run in runs}
+    if 2 in exit_codes:
         return 2
-    if not all(value for key, value in checks.items() if key != "missing_samples"):
+    if not benchmark["records_identical"]:
         return 3
     return 0
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tools.v3_m0a_spike1 import check_motion_behavior, parse_marker_line, summarize
+from tools.v3_m0a_spike1 import check_motion_behavior, parse_marker_line, summarize, summarize_repeats
 
 
 def test_parse_marker_line_accepts_afsim_prefix_and_scalar_types() -> None:
@@ -89,3 +89,30 @@ def test_check_motion_behavior_encodes_spike_acceptance_rules() -> None:
 
     del samples["CONTROL"]["after_command"]["extrapolating"]
     assert check_motion_behavior(samples)["control_keeps_default_route"] is False
+
+
+def test_summarize_repeats_compares_order_and_excludes_failed_timing() -> None:
+    records = [{"event": "first"}, {"event": "second"}]
+    first = {
+        "records": records,
+        "returncode": 0,
+        "stderr": "",
+        "checks": {"all_samples_present": True},
+        "wall_seconds": 0.25,
+    }
+    second = {**first, "wall_seconds": 0.5}
+    repeated = summarize_repeats([first, second])
+    assert repeated["records_identical"] is True
+    assert repeated["wall_seconds"] == {
+        "min": 0.25, "median": 0.375, "p95": 0.5, "max": 0.5, "samples": [0.25, 0.5]
+    }
+
+    reordered = {**second, "records": records[::-1]}
+    failed = {**first, "returncode": None, "stderr": "timed out", "wall_seconds": 30}
+    repeated = summarize_repeats([first, reordered, failed])
+    assert repeated["records_identical"] is False
+    assert repeated["passed_runs"] == 2
+    assert repeated["different_runs"] == [{"run": 2, "records": records[::-1]}]
+    assert repeated["failed_runs"][0]["run"] == 3
+    assert repeated["failed_runs"][0]["exit_code"] == 2
+    assert repeated["wall_seconds"]["max"] == 0.5

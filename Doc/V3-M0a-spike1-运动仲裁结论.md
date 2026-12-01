@@ -32,3 +32,13 @@
 场景为 [m0a_spike1_motion_arbitration.txt](../scenarios/joint_air_ground/m0a_spike1_motion_arbitration.txt)。报告默认写入 `workspace/v3_m0a/spike1_motion_arbitration.json`，可用 `--out` 指定另一份报告。
 
 两次同种子运行各输出 65 条结构化记录，其中 30 条为采样。记录内容和顺序完全一致，两次退出码均为 0，标准错误为空。仓库单元测试共 46 项通过。本次验证覆盖场景脚本调用，C++ 插件与脚本之间的指令交接仍待验证。
+
+## 20 次重复运行基准
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.v3_m0a_spike1 --repeat 20
+```
+
+每次串行启动一个新的 `mission.exe` 进程，并与首轮逐条比较结构化记录。种子 1 的 20 次运行全部通过，每次的 65 条记录内容和顺序一致。当前机器上，从发起进程到退出并收集输出，耗时最短 202 毫秒、中位数 214 毫秒、P95 为 249 毫秒、最长 302 毫秒。P95 使用最近秩法，耗时适用于本页的六载具场景。
+
+报告默认写入 `workspace/v3_m0a/spike1_motion_arbitration_benchmark.json`，包含逐次耗时、失败记录及与首轮不一致的记录。发生进程超时或场景校验失败时，探针以非零状态退出，失败轮次从耗时统计中排除。
