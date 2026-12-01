@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tools.v3_m0a_mobility_scale import analyze_output
 from tools.v3_m0a_spike1 import check_motion_behavior, parse_marker_line, summarize, summarize_repeats
 
 
@@ -116,3 +117,18 @@ def test_summarize_repeats_compares_order_and_excludes_failed_timing() -> None:
     assert repeated["failed_runs"][0]["run"] == 3
     assert repeated["failed_runs"][0]["exit_code"] == 2
     assert repeated["wall_seconds"]["max"] == 0.5
+
+
+def test_scale_output_checks_vehicle_motion_and_uses_simulation_time() -> None:
+    stdout = (
+        "Initializing simulation complete.\n    Elapsed Wall Clock Time: 0.125\n"
+        "MOBILITY_SCALE|t=5|count=6|moving=6|minimum_latitude=39.0009|sum_latitude=234.0054\n"
+        "MOBILITY_SCALE|t=35|count=6|moving=6|minimum_latitude=39.0063|sum_latitude=234.0378\n"
+        "Simulation complete\n    Elapsed Wall Clock Time: 2.5e-3\n"
+    )
+
+    result = analyze_output(stdout, vehicle_count=6)
+    assert all(result["checks"].values())
+    assert result["engine_seconds"] == 0.0025
+    assert analyze_output(stdout, vehicle_count=24)["checks"]["fleet_moving"] is False
+    assert analyze_output(stdout.replace("2.5e-3", "2e-"), 6)["checks"]["engine_time_present"] is False

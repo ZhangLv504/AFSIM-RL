@@ -47,13 +47,13 @@ def _parse_scalar(value: str) -> Any:
             return value
 
 
-def parse_marker_line(line: str) -> dict[str, Any] | None:
+def parse_marker_line(line: str, marker: str = MARKER) -> dict[str, Any] | None:
     """把 AFSIM 的 ``M0A_S1|k=v`` 行解析为字典。"""
 
-    start = line.find(MARKER)
+    start = line.find(marker)
     if start < 0:
         return None
-    payload = line[start + len(MARKER) :].strip()
+    payload = line[start + len(marker) :].strip()
     result: dict[str, Any] = {}
     for field in payload.split("|"):
         if "=" not in field:
@@ -63,8 +63,10 @@ def parse_marker_line(line: str) -> dict[str, Any] | None:
     return result
 
 
-def parse_records(stdout: str) -> list[dict[str, Any]]:
-    return [record for line in stdout.splitlines() if (record := parse_marker_line(line)) is not None]
+def parse_records(stdout: str, marker: str = MARKER) -> list[dict[str, Any]]:
+    return [
+        record for line in stdout.splitlines() if (record := parse_marker_line(line, marker)) is not None
+    ]
 
 
 def check_motion_behavior(samples: dict[str, dict[str, dict[str, Any]]]) -> dict[str, bool]:
@@ -166,7 +168,7 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def run_probe(mission: Path, scenario: Path, cwd: Path, timeout: float) -> dict[str, Any]:
+def run_mission(mission: Path, scenario: Path, cwd: Path, timeout: float) -> tuple[int | None, str, str, float]:
     started = time.perf_counter()
     try:
         completed = subprocess.run(
@@ -183,7 +185,11 @@ def run_probe(mission: Path, scenario: Path, cwd: Path, timeout: float) -> dict[
     except (OSError, subprocess.TimeoutExpired) as error:
         returncode, stdout, stderr = None, "", str(error)
 
-    wall_seconds = time.perf_counter() - started
+    return returncode, stdout, stderr, round(time.perf_counter() - started, 6)
+
+
+def run_probe(mission: Path, scenario: Path, cwd: Path, timeout: float) -> dict[str, Any]:
+    returncode, stdout, stderr, wall_seconds = run_mission(mission, scenario, cwd, timeout)
     records = parse_records(stdout)
     if returncode != 0 or stderr.strip():
         print(stdout[-4000:])
@@ -192,7 +198,7 @@ def run_probe(mission: Path, scenario: Path, cwd: Path, timeout: float) -> dict[
         "scenario": str(scenario),
         "mission": str(mission),
         "returncode": returncode,
-        "wall_seconds": round(wall_seconds, 6),
+        "wall_seconds": wall_seconds,
         "stderr": stderr,
         "records": records,
         **summarize(records),
@@ -205,6 +211,19 @@ def probe_exit_code(result: dict[str, Any]) -> int:
     if not all(value for key, value in result["checks"].items() if key != "missing_samples"):
         return 3
     return 0
+
+
+def summarize_timings(times: list[float]) -> dict[str, Any] | None:
+    if not times:
+        return None
+    ordered = sorted(times)
+    return {
+        "min": ordered[0],
+        "median": statistics.median(ordered),
+        "p95": ordered[math.ceil(0.95 * len(ordered)) - 1],
+        "max": ordered[-1],
+        "samples": times,
+    }
 
 
 def summarize_repeats(runs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -224,23 +243,13 @@ def summarize_repeats(runs: list[dict[str, Any]]) -> dict[str, Any]:
         if first_passed and result["records"] != reference:
             different_runs.append({"run": run_number, "records": result["records"]})
 
-    ordered = sorted(times)
-    timing = None
-    if ordered:
-        timing = {
-            "min": ordered[0],
-            "median": statistics.median(ordered),
-            "p95": ordered[math.ceil(0.95 * len(ordered)) - 1],
-            "max": ordered[-1],
-            "samples": times,
-        }
     return {
         "attempts": len(runs),
         "passed_runs": len(times),
         "records_identical": not failed_runs and not different_runs,
         "failed_runs": failed_runs,
         "different_runs": different_runs,
-        "wall_seconds": timing,
+        "wall_seconds": summarize_timings(times),
     }
 
 
