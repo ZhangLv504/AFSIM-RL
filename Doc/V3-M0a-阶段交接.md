@@ -30,10 +30,22 @@
 2. 若检查失败，按摘要中的 `report`、`log` 和 `failure_location` 找到对应报告、运行编号或批内编号。
 3. 复验所得报告保存在 `workspace/v3_m0a/regression/` 的独立运行目录。交接时保留摘要和对应日志，以便核对当次数据。
 
+## 独立目录快速复验
+
+从提交 `2cce8ac` 导出六个受 Git 跟踪的文件到仓库外的临时目录。范围为 `tools/__init__.py`、四个 M0a 回归与探针模块，以及 `scenarios/joint_air_ground/m0a_spike1_motion_arbitration.txt`。快照仅包含这些文件。Python 与 AFSIM 仍使用本机安装，通过绝对路径启动。
+
+在快照目录清除进程的 `PYTHONPATH` 和 `PYTHONHOME`，确认 `tools` 从快照导入。下列命令中的变量分别指向 Python、引擎和新报告目录的绝对路径。
+
+```powershell
+& $pythonPath -s -m tools.v3_m0a_mobility_regression --profile quick --mission $missionPath --out-dir $reportPath
+```
+
+快速模式共启动引擎 21 次，四项检查和两组跨报告对照均通过。路线、重复运行、三组载具规模以及并行测试的串行基准，其采样均与开发工作区的快速报告一致。本机摘要保存在 `workspace/v3_m0a/isolated-regression/2cce8ac-fff952fb/quick-01lc68kn/summary.json`。
+
 ## 待验证项
 
 | 项目 | 当前证据边界 |
 |---|---|
 | C++ 插件与脚本指令交接 | Spike 1 已观察两个脚本来源之间的路线覆盖。插件到脚本的交接缺少运行证据。 |
 | 其余 M0a 出口条件 | 当前性能结论来自固定路线载具。其余前置检查仍待专项验收。 |
-| 独立目录复验 | 当前命令已在开发工作区验证。下一步从已提交源码在独立目录运行快速回归，显式指定本地引擎和新报告目录。 |
+| 独立目录完整复验 | 独立目录已通过快速模式。下一步以同一方式运行完整模式，并与开发工作区完整报告对照。 |
