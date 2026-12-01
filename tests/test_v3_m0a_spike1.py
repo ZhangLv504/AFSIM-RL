@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tools.v3_m0a_mobility_parallel import summarize_batch
 from tools.v3_m0a_mobility_scale import analyze_output
 from tools.v3_m0a_spike1 import check_motion_behavior, parse_marker_line, summarize, summarize_repeats
 
@@ -132,3 +133,20 @@ def test_scale_output_checks_vehicle_motion_and_uses_simulation_time() -> None:
     assert result["engine_seconds"] == 0.0025
     assert analyze_output(stdout, vehicle_count=24)["checks"]["fleet_moving"] is False
     assert analyze_output(stdout.replace("2.5e-3", "2e-"), 6)["checks"]["engine_time_present"] is False
+
+
+def test_parallel_batch_reports_throughput_only_when_every_run_matches_serial() -> None:
+    records = [{"t": 5}, {"t": 35}]
+    passed = {"returncode": 0, "stderr": "", "checks": {"complete": True}, "records": records}
+    exact = summarize_batch([passed, passed], 0.5, records)
+    assert exact["records_match_serial"] is True
+    assert exact["runs_per_second"] == 4
+
+    different = {**passed, "records": records[::-1]}
+    failed = {**passed, "returncode": None, "stderr": "timed out"}
+    partial = summarize_batch([passed, different, failed], 0.5, records)
+    assert partial["passed"] == 2
+    assert partial["records_match_serial"] is False
+    assert partial["runs_per_second"] is None
+    assert partial["differences"] == [{"episode": 2, "records": records[::-1]}]
+    assert partial["failures"][0]["episode"] == 3

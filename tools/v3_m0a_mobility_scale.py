@@ -103,6 +103,17 @@ def analyze_output(stdout: str, vehicle_count: int) -> dict[str, Any]:
     }
 
 
+def run_case(
+    mission: Path, scenario: Path, cwd: Path, *, timeout: float, vehicle_count: int
+) -> dict[str, Any]:
+    code, stdout, stderr, wall = run_mission(mission, scenario, cwd, timeout)
+    result = {"returncode": code, "stderr": stderr, "wall_seconds": wall}
+    result.update(analyze_output(stdout, vehicle_count))
+    if probe_exit_code(result):
+        result["stdout_tail"] = stdout[-4000:]
+    return result
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
@@ -131,12 +142,9 @@ def main() -> int:
         for repeat in range(args.repeat):
             offset = repeat % len(counts)
             for count in counts[offset:] + counts[:offset]:
-                code, stdout, stderr, wall = run_mission(mission, scenarios[count], cwd, args.timeout)
-                run = {"returncode": code, "stderr": stderr, "wall_seconds": wall}
-                run.update(analyze_output(stdout, count))
-                if probe_exit_code(run):
-                    run["stdout_tail"] = stdout[-4000:]
-                runs[count].append(run)
+                runs[count].append(
+                    run_case(mission, scenarios[count], cwd, timeout=args.timeout, vehicle_count=count)
+                )
 
     groups = {}
     for count, group_runs in runs.items():
