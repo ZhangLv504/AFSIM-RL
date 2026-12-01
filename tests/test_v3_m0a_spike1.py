@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from tools.v3_m0a_spike1 import check_motion_behavior, parse_marker_line, summarize
+
+
+def test_parse_marker_line_accepts_afsim_prefix_and_scalar_types() -> None:
+    record = parse_marker_line(
+        "mission: M0A_S1|event=sample|case=CONTROL|t=5|speed=20.5|extrapolating=false"
+    )
+
+    assert record == {
+        "event": "sample",
+        "case": "CONTROL",
+        "t": 5,
+        "speed": 20.5,
+        "extrapolating": False,
+    }
+
+
+def test_summarize_reports_missing_samples_and_command_coverage() -> None:
+    records = [
+        {"event": "command", "case": "GOTO_LOCATION", "accepted": True},
+        {"event": "command", "case": "SPEED_DROP_ROUTE", "accepted": True},
+        {"event": "command", "case": "SPEED_KEEP_ROUTE", "accepted": True},
+        {"event": "command", "case": "TURN_HEADING", "accepted": True},
+        {"event": "command", "case": "SCRIPT_REASSERTS_ROUTE", "accepted": True},
+        {"event": "recover", "case": "GOTO_LOCATION", "accepted": True},
+        {"event": "recover", "case": "SPEED_DROP_ROUTE", "accepted": True},
+        {"event": "recover", "case": "TURN_HEADING", "accepted": True},
+    ]
+
+    result = summarize(records)
+
+    assert result["checks"]["all_commands_accepted"] is True
+    assert result["checks"]["all_recoveries_accepted"] is True
+    assert result["checks"]["all_samples_present"] is False
+    assert "CONTROL:before_command" in result["checks"]["missing_samples"]
+
+    records[0]["accepted"] = "unknown"
+    assert summarize(records)["checks"]["all_commands_accepted"] is False
+    records[0].update(case="UNEXPECTED", accepted=True)
+    assert summarize(records)["checks"]["all_commands_accepted"] is False
+
+
+def test_check_motion_behavior_encodes_spike_acceptance_rules() -> None:
+    samples = {
+        "CONTROL": {
+            "before_command": {"route_size": 3, "extrapolating": 0},
+            "after_command": {"route_size": 3, "extrapolating": 0},
+            "diverted": {"route_size": 3, "extrapolating": 0},
+            "after_recover": {"route_size": 3, "extrapolating": 0},
+        },
+        "GOTO_LOCATION": {
+            "before_command": {"route_size": 3, "extrapolating": 0},
+            "after_command": {"route_size": 1, "extrapolating": 0},
+            "diverted": {"route_size": 1, "extrapolating": 0},
+            "after_recover": {"route_size": 3, "extrapolating": 0},
+        },
+        "SPEED_DROP_ROUTE": {
+            "before_command": {"route_size": 3, "extrapolating": 0},
+            "after_command": {"route_size": 3, "extrapolating": 1},
+            "diverted": {"route_size": 3, "extrapolating": 1},
+            "after_recover": {"route_size": 3, "extrapolating": 0},
+        },
+        "SPEED_KEEP_ROUTE": {
+            "before_command": {"route_size": 3, "extrapolating": 0},
+            "after_command": {"route_size": 3, "extrapolating": 0},
+            "diverted": {"route_size": 3, "extrapolating": 0},
+            "after_recover": {"route_size": 3, "extrapolating": 0},
+        },
+        "TURN_HEADING": {
+            "before_command": {"route_size": 3, "extrapolating": 0},
+            "after_command": {"route_size": 3, "extrapolating": 1},
+            "diverted": {"route_size": 3, "extrapolating": 1},
+            "after_recover": {"route_size": 3, "extrapolating": 0},
+        },
+        "SCRIPT_REASSERTS_ROUTE": {
+            "before_command": {"route_size": 3, "extrapolating": 0},
+            "after_command": {"route_size": 1, "extrapolating": 0},
+            "diverted": {"route_size": 3, "extrapolating": 0},
+            "after_recover": {"route_size": 3, "extrapolating": 0},
+        },
+    }
+
+    checks = check_motion_behavior(samples)
+
+    assert checks
+    assert all(checks.values())
+
+    del samples["CONTROL"]["after_command"]["extrapolating"]
+    assert check_motion_behavior(samples)["control_keeps_default_route"] is False

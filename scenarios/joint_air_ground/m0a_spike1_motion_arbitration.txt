@@ -1,0 +1,177 @@
+# AFSIMRL V3-M0a Spike 1：运动仲裁行为探针
+#
+# 用无武装地面载具对比静态 route 与运行期运动指令的相互作用。
+# 全局 execute 块充当第二个路线指令来源。
+
+file_path .
+
+end_time 40 sec
+multi_threading false
+random_seed 1
+
+platform_type M0A_GROUND_UNIT WSF_PLATFORM
+   mover WSF_GROUND_MOVER
+      update_interval 0.1 sec
+      maximum_speed 30 m/s
+   end_mover
+
+   # 最小技能状态机：进入 ADVANCE 后显式采用平台默认 route。
+   # 后续全局 execute 指令代表另一个控制源，用于观察 last-writer-wins 行为。
+   processor skill WSF_STATE_MACHINE
+      script void StartSkill()
+         STATE_MACHINE.Evaluate("BOOT");
+      end_script
+
+      state BOOT
+         next_state ADVANCE
+            return true;
+         end_next_state
+      end_state
+
+      state ADVANCE
+         on_entry
+            bool accepted = PLATFORM.FollowRoute("DEFAULT_ROUTE");
+            writeln("M0A_S1|event=skill_enter|case=", PLATFORM.Name(),
+                    "|skill=ADVANCE|accepted=", accepted);
+         end_on_entry
+      end_state
+
+      execute at_time 0.1 sec absolute
+         StartSkill();
+      end_execute
+   end_processor
+end_platform_type
+
+# 控制组：始终沿默认 route 前进。
+platform CONTROL M0A_GROUND_UNIT
+   route
+      position 39.000000n 107.000000w speed 20 m/s
+      position 39.010000n 107.000000w speed 20 m/s
+      position 39.020000n 107.000000w speed 20 m/s
+   end_route
+end_platform
+
+# GoToLocation：运行期用新目的地替换当前 route。
+platform GOTO_LOCATION M0A_GROUND_UNIT
+   route
+      position 39.000000n 106.980000w speed 20 m/s
+      position 39.010000n 106.980000w speed 20 m/s
+      position 39.020000n 106.980000w speed 20 m/s
+   end_route
+end_platform
+
+# GoToSpeed 默认形式：文档说明会脱离 route 并沿当前航向外推。
+platform SPEED_DROP_ROUTE M0A_GROUND_UNIT
+   route
+      position 39.000000n 106.960000w speed 20 m/s
+      position 39.010000n 106.960000w speed 20 m/s
+      position 39.020000n 106.960000w speed 20 m/s
+   end_route
+end_platform
+
+# GoToSpeed keepRoute=true：应保留当前 route。
+platform SPEED_KEEP_ROUTE M0A_GROUND_UNIT
+   route
+      position 39.000000n 106.940000w speed 20 m/s
+      position 39.010000n 106.940000w speed 20 m/s
+      position 39.020000n 106.940000w speed 20 m/s
+   end_route
+end_platform
+
+# TurnToHeading：文档说明 route mover 会进入 extrapolation。
+platform TURN_HEADING M0A_GROUND_UNIT
+   route
+      position 39.000000n 106.920000w speed 20 m/s
+      position 39.010000n 106.920000w speed 20 m/s
+      position 39.020000n 106.920000w speed 20 m/s
+   end_route
+end_platform
+
+# 两个控制源冲突：外部 GoToLocation 被技能处理器周期性重申默认 route 覆盖。
+platform SCRIPT_REASSERTS_ROUTE M0A_GROUND_UNIT
+   route
+      position 39.000000n 106.900000w speed 20 m/s
+      position 39.010000n 106.900000w speed 20 m/s
+      position 39.020000n 106.900000w speed 20 m/s
+   end_route
+
+   add processor route_reassertor WSF_SCRIPT_PROCESSOR
+      update_interval 2 sec
+      on_update
+         bool accepted = PLATFORM.FollowRoute("DEFAULT_ROUTE");
+         writeln("M0A_S1|event=reassert|case=SCRIPT_REASSERTS_ROUTE|accepted=", accepted,
+                 "|t=", TIME_NOW);
+      end_on_update
+   end_processor
+end_platform
+
+script void Sample(string aName, string aPhase)
+   WsfPlatform p = WsfSimulation.FindPlatform(aName);
+   WsfRoute route = p.Mover().Route();
+   writeln("M0A_S1|event=sample|case=", aName,
+           "|phase=", aPhase,
+           "|t=", TIME_NOW,
+           "|lat=", p.Latitude(),
+           "|lon=", p.Longitude(),
+           "|heading=", p.Heading(),
+           "|speed=", p.Speed(),
+           "|route_size=", route.Size(),
+           "|extrapolating=", p.Mover().IsExtrapolating());
+end_script
+
+script void SampleAll(string aPhase)
+   Sample("CONTROL", aPhase);
+   Sample("GOTO_LOCATION", aPhase);
+   Sample("SPEED_DROP_ROUTE", aPhase);
+   Sample("SPEED_KEEP_ROUTE", aPhase);
+   Sample("TURN_HEADING", aPhase);
+   Sample("SCRIPT_REASSERTS_ROUTE", aPhase);
+end_script
+
+execute at_time 5 sec absolute
+   SampleAll("before_command");
+end_execute
+
+execute at_time 10 sec absolute
+   bool gotoAccepted = WsfSimulation.FindPlatform("GOTO_LOCATION").GoToLocation(39.005, -106.900);
+   bool dropAccepted = WsfSimulation.FindPlatform("SPEED_DROP_ROUTE").GoToSpeed(10.0);
+   bool keepAccepted = WsfSimulation.FindPlatform("SPEED_KEEP_ROUTE").GoToSpeed(10.0, 1.0, true);
+   bool turnAccepted = WsfSimulation.FindPlatform("TURN_HEADING").TurnToHeading(90.0);
+
+   writeln("M0A_S1|event=command|case=GOTO_LOCATION|command=GoToLocation|accepted=", gotoAccepted);
+   writeln("M0A_S1|event=command|case=SPEED_DROP_ROUTE|command=GoToSpeed_default|accepted=", dropAccepted);
+   writeln("M0A_S1|event=command|case=SPEED_KEEP_ROUTE|command=GoToSpeed_keep_route|accepted=", keepAccepted);
+   writeln("M0A_S1|event=command|case=TURN_HEADING|command=TurnToHeading|accepted=", turnAccepted);
+end_execute
+
+# 11 秒采样外部命令的效果，12 秒周期更新重新写入默认 route。
+execute at_time 10.5 sec absolute
+   bool reassertAccepted = WsfSimulation.FindPlatform("SCRIPT_REASSERTS_ROUTE").GoToLocation(39.005, -106.820);
+   writeln("M0A_S1|event=command|case=SCRIPT_REASSERTS_ROUTE|command=GoToLocation|accepted=", reassertAccepted);
+end_execute
+
+execute at_time 11 sec absolute
+   SampleAll("after_command");
+end_execute
+
+execute at_time 20 sec absolute
+   SampleAll("diverted");
+end_execute
+
+execute at_time 25 sec absolute
+   bool gotoRecovered = WsfSimulation.FindPlatform("GOTO_LOCATION").ReturnToRoute();
+   bool dropRecovered = WsfSimulation.FindPlatform("SPEED_DROP_ROUTE").ReturnToRoute();
+   bool turnRecovered = WsfSimulation.FindPlatform("TURN_HEADING").ReturnToRoute();
+
+   writeln("M0A_S1|event=recover|case=GOTO_LOCATION|command=ReturnToRoute|accepted=", gotoRecovered);
+   writeln("M0A_S1|event=recover|case=SPEED_DROP_ROUTE|command=ReturnToRoute|accepted=", dropRecovered);
+   writeln("M0A_S1|event=recover|case=TURN_HEADING|command=ReturnToRoute|accepted=", turnRecovered);
+end_execute
+
+execute at_time 26 sec absolute
+   SampleAll("after_recover");
+end_execute
+
+execute at_time 35 sec absolute
+   SampleAll("recovered");
+end_execute
