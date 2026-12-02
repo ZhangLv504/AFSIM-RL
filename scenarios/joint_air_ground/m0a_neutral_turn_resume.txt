@@ -1,0 +1,97 @@
+# Observe an unarmed vehicle pausing and resuming before a fixed route bend.
+end_time 42 sec
+multi_threading false
+random_seed 1
+
+platform_type M0A_TURN_VEHICLE WSF_PLATFORM
+   mover WSF_GROUND_MOVER
+      update_interval 0.1 sec
+      maximum_speed 30 m/s
+   end_mover
+   script void RecordTurnWaypoint()
+      writeln("M0A_BEHAVIOR|event=turn_waypoint|case=", PLATFORM.Name(), "|t=", TIME_NOW);
+   end_script
+end_platform_type
+
+platform TURN_CONTINUE M0A_TURN_VEHICLE
+   route
+      position 39.000000n 1.000000e speed 20 m/s
+      position 39.004000n 1.000000e speed 20 m/s
+      execute RecordTurnWaypoint
+      position 39.004000n 1.010000e speed 20 m/s
+   end_route
+end_platform
+
+platform TURN_RESUME M0A_TURN_VEHICLE
+   route
+      position 39.000000n 1.000000e speed 20 m/s
+      position 39.004000n 1.000000e speed 20 m/s
+      execute RecordTurnWaypoint
+      position 39.004000n 1.010000e speed 20 m/s
+   end_route
+end_platform
+
+script void SampleTurnVehicle(string vehicleName)
+   WsfPlatform vehicle = WsfSimulation.FindPlatform(vehicleName);
+   double speed = vehicle.Speed();
+   WsfRoute route = vehicle.Mover().Route();
+   writeln("M0A_BEHAVIOR|event=sample|case=", vehicleName, "|t=", TIME_NOW,
+           "|speed_mps=", speed, "|north_deg=", vehicle.Latitude() - 39.0,
+           "|east_deg=", vehicle.Longitude() - 1.0, "|route_size=", route.Size(),
+           "|extrapolating=", vehicle.Mover().IsExtrapolating());
+end_script
+
+script void SampleTurnVehicles()
+   SampleTurnVehicle("TURN_CONTINUE");
+   SampleTurnVehicle("TURN_RESUME");
+end_script
+
+execute at_time 20 sec absolute
+   SampleTurnVehicles();
+   WsfPlatform vehicle = WsfSimulation.FindPlatform("TURN_RESUME");
+   vehicle.Pause(40.0);
+   writeln("M0A_BEHAVIOR|event=choice|case=TURN_RESUME|t=", TIME_NOW, "|behavior=hold");
+end_execute
+
+execute at_time 20.1 sec absolute
+   SampleTurnVehicles();
+end_execute
+
+execute at_time 21 sec absolute
+   SampleTurnVehicles();
+end_execute
+
+execute at_time 24 sec absolute
+   SampleTurnVehicles();
+end_execute
+
+execute at_time 29.9 sec absolute
+   SampleTurnVehicles();
+end_execute
+
+execute at_time 30 sec absolute
+   SampleTurnVehicles();
+   WsfPlatform vehicle = WsfSimulation.FindPlatform("TURN_RESUME");
+   bool accepted = vehicle.GoToSpeed(20.0, 0.0, true);
+   writeln("M0A_BEHAVIOR|event=choice|case=TURN_RESUME|t=", TIME_NOW, "|behavior=resume|accepted=", accepted);
+end_execute
+
+execute at_time 30.1 sec absolute
+   SampleTurnVehicles();
+end_execute
+
+execute at_time 31 sec absolute
+   SampleTurnVehicles();
+end_execute
+
+execute at_time 34 sec absolute
+   SampleTurnVehicles();
+end_execute
+
+execute at_time 39.9 sec absolute
+   SampleTurnVehicles();
+end_execute
+
+execute at_time 40.1 sec absolute
+   SampleTurnVehicles();
+end_execute

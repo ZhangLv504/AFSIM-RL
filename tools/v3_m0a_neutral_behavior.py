@@ -22,6 +22,11 @@ EARLY_RELEASE_TIME = 20
 EARLY_SAMPLE_TIMES = (PAUSE_TIME, 10.1, 19.9, EARLY_RELEASE_TIME, 20.1, 21, 29.9, 30.1, 31)
 EARLY_RELEASE_REFERENCES = ((20.1, 10.1), (21, 11))
 DEADLINE_REFERENCES = ((29.9, 19.9), (30.1, 20.1), (31, 21))
+TURN_CASES = ("TURN_CONTINUE", "TURN_RESUME")
+TURN_PAUSE_TIME = 20
+TURN_RESUME_TIME = 30
+TURN_SAMPLE_TIMES = (TURN_PAUSE_TIME, 20.1, 21, 24, 29.9, TURN_RESUME_TIME, 30.1, 31, 34, 39.9, 40.1)
+TURN_REFERENCE_TIMES = ((30.1, 20.1), (31, 21), (34, 24), (39.9, 29.9), (40.1, 30.1))
 POSITION_TOLERANCE_DEG = 1e-7
 SPEED_TOLERANCE_MPS = 0.01
 CRUISE_SPEED_MPS = 20.0
@@ -198,6 +203,67 @@ def check_cruise_resume(records: list[dict[str, Any]]) -> dict[str, bool]:
     return checks
 
 
+def check_turn_resume(records: list[dict[str, Any]]) -> dict[str, bool]:
+    continue_case, resume_case = TURN_CASES
+    choices = [
+        (entry.get("case"), entry.get("t"), entry.get("behavior"), entry.get("accepted"))
+        for entry in records if entry.get("event") == "choice"
+    ]
+    samples = validated_samples(records, {(time, case) for time in TURN_SAMPLE_TIMES for case in TURN_CASES})
+    checks = {
+        "turn_resume_choices_match": choices == [
+            (resume_case, TURN_PAUSE_TIME, "hold", None),
+            (resume_case, TURN_RESUME_TIME, "resume", 1),
+        ],
+        "turn_samples_complete": samples is not None,
+        "turn_initial_states_match": False,
+        "turn_holds_until_resume": False,
+        "turn_restores_cruise_speed": False,
+        "turn_matches_reference_trajectory": False,
+        "turn_waypoint_reached_after_hold": False,
+        "turn_routes_active": False,
+    }
+    if samples is None:
+        return checks
+
+    continued = {time: samples[time, continue_case] for time in TURN_SAMPLE_TIMES}
+    resumed = {time: samples[time, resume_case] for time in TURN_SAMPLE_TIMES}
+    hold_start = resumed[TURN_PAUSE_TIME]
+    checks["turn_initial_states_match"] = (
+        same_position(hold_start, continued[TURN_PAUSE_TIME])
+        and abs(hold_start["speed_mps"] - CRUISE_SPEED_MPS) <= SPEED_TOLERANCE_MPS
+        and all(abs(row["speed_mps"] - CRUISE_SPEED_MPS) <= SPEED_TOLERANCE_MPS for row in continued.values())
+    )
+    checks["turn_holds_until_resume"] = all(
+        abs(sample["speed_mps"]) <= SPEED_TOLERANCE_MPS and same_position(sample, hold_start)
+        for time, sample in resumed.items()
+        if TURN_PAUSE_TIME < time <= TURN_RESUME_TIME
+    )
+    checks["turn_restores_cruise_speed"] = all(
+        abs(sample["speed_mps"] - CRUISE_SPEED_MPS) <= SPEED_TOLERANCE_MPS
+        for time, sample in resumed.items()
+        if time > TURN_RESUME_TIME
+    )
+    checks["turn_matches_reference_trajectory"] = (
+        all(same_position(resumed[time], continued[reference]) for time, reference in TURN_REFERENCE_TIMES)
+        and resumed[34]["east_deg"] > resumed[31]["east_deg"] + POSITION_TOLERANCE_DEG
+    )
+    waypoints = [entry for entry in records if entry.get("event") == "turn_waypoint"]
+    if [entry.get("case") for entry in waypoints] == list(TURN_CASES):
+        first, second = (entry.get("t") for entry in waypoints)
+        checks["turn_waypoint_reached_after_hold"] = (
+            isinstance(first, (int, float))
+            and isinstance(second, (int, float))
+            and 21 < first < 24
+            and 31 < second < 34
+            and math.isclose(second - first, TURN_RESUME_TIME - TURN_PAUSE_TIME, rel_tol=0, abs_tol=0.001)
+        )
+    checks["turn_routes_active"] = all(
+        sample.get("route_size") == 3 and sample.get("extrapolating") == 0 for sample in samples.values()
+    )
+    return checks
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
@@ -207,18 +273,22 @@ def main() -> int:
     resume_mode = parser.add_mutually_exclusive_group()
     resume_mode.add_argument("--early-release", action="store_true", help="检查显式解除后的速度及位置连续性")
     resume_mode.add_argument("--cruise-resume", action="store_true", help="检查保留路线的巡航速度恢复")
+    resume_mode.add_argument("--turn-resume", action="store_true", help="检查转弯航点附近的巡航速度恢复")
     args = parser.parse_args()
 
     compare_early_resume = args.early_release or args.cruise_resume
-    scenario_name = "m0a_neutral_early_release.txt" if compare_early_resume else "m0a_neutral_continue_hold.txt"
+    if args.turn_resume:
+        scenario_name = "m0a_neutral_turn_resume.txt"
+        prefix = "turn-resume-"
+    elif compare_early_resume:
+        scenario_name = "m0a_neutral_early_release.txt"
+        prefix = "early-release-" if args.early_release else "cruise-resume-"
+    else:
+        scenario_name = "m0a_neutral_continue_hold.txt"
+        prefix = "behavior-"
     scenario = root / "scenarios" / "joint_air_ground" / scenario_name
     output = args.out_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    prefix = "behavior-"
-    if args.early_release:
-        prefix = "early-release-"
-    elif args.cruise_resume:
-        prefix = "cruise-resume-"
     run_dir = Path(mkdtemp(prefix=prefix, dir=output))
     code, stdout, stderr, _elapsed = run_mission(args.mission.resolve(), scenario, run_dir, 30)
     stdout_log = run_dir / "stdout.log"
@@ -226,14 +296,18 @@ def main() -> int:
     stdout_log.write_text(stdout, encoding="utf-8")
     stderr_log.write_text(stderr, encoding="utf-8")
     records = parse_records(stdout, "M0A_BEHAVIOR|")
-    base_records = records
-    if compare_early_resume:
+    checks = {"process_ok": code == 0 and not stderr.strip()}
+    if args.turn_resume:
+        checks.update(check_turn_resume(records))
+    elif compare_early_resume:
         base_records = [entry for entry in records if entry.get("case") in CASES and entry.get("t") in SAMPLE_TIMES]
-    checks = {"process_ok": code == 0 and not stderr.strip(), **check_records(base_records)}
-    if args.early_release:
-        checks.update(check_early_release(records))
-    elif args.cruise_resume:
-        checks.update(check_cruise_resume(records))
+        checks.update(check_records(base_records))
+        if args.early_release:
+            checks.update(check_early_release(records))
+        else:
+            checks.update(check_cruise_resume(records))
+    else:
+        checks.update(check_records(records))
     passed = all(checks.values())
     report = {"passed": passed, "exit_code": code, "checks": checks, "records": records}
     summary = args.out.resolve() if args.out is not None else run_dir / "summary.json"
