@@ -104,6 +104,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mission", type=Path, default=root / "afsim2.9en" / "bin" / "mission.exe")
     parser.add_argument("--out-dir", type=Path, default=root / "workspace" / "v3_m0a" / "neutral-behavior")
+    parser.add_argument("--out", type=Path, help="指定摘要 JSON 的输出位置")
     args = parser.parse_args()
 
     scenario = root / "scenarios" / "joint_air_ground" / "m0a_neutral_continue_hold.txt"
@@ -111,16 +112,19 @@ def main() -> int:
     output.mkdir(parents=True, exist_ok=True)
     run_dir = Path(mkdtemp(prefix="behavior-", dir=output))
     code, stdout, stderr, _elapsed = run_mission(args.mission.resolve(), scenario, run_dir, 30)
-    (run_dir / "stdout.log").write_text(stdout, encoding="utf-8")
-    (run_dir / "stderr.log").write_text(stderr, encoding="utf-8")
+    stdout_log = run_dir / "stdout.log"
+    stderr_log = run_dir / "stderr.log"
+    stdout_log.write_text(stdout, encoding="utf-8")
+    stderr_log.write_text(stderr, encoding="utf-8")
     records = parse_records(stdout, "M0A_BEHAVIOR|")
     checks = {"process_ok": code == 0 and not stderr.strip(), **check_records(records)}
     passed = all(checks.values())
-    summary = run_dir / "summary.json"
-    summary.write_text(
-        json.dumps({"passed": passed, "exit_code": code, "checks": checks, "records": records}, indent=2),
-        encoding="utf-8",
-    )
+    report = {"passed": passed, "exit_code": code, "checks": checks, "records": records}
+    summary = args.out.resolve() if args.out is not None else run_dir / "summary.json"
+    if args.out is not None:
+        summary.parent.mkdir(parents=True, exist_ok=True)
+        report.update(stdout=str(stdout_log), stderr=str(stderr_log))
+    summary.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(checks)
     print(f"summary={summary}")
     return 0 if passed else 2

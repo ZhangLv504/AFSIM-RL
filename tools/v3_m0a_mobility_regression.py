@@ -1,4 +1,4 @@
-"""一次运行 V3-M0a 的四项无武装场景检查，可选 C++ 只读探针。"""
+"""运行 V3-M0a 的无武装场景回归，可选 C++ 只读探针。"""
 
 from __future__ import annotations
 
@@ -34,6 +34,16 @@ def locate_failure(check: str, report: dict[str, Any]) -> str | None:
                 return f"$.checks.{name}"
         if not report["records"]:
             return "$.records"
+    elif check == "behavior":
+        if not report["checks"]:
+            return "$.checks"
+        for name, passed in report["checks"].items():
+            if passed is not True:
+                return f"$.checks.{name}"
+        if not report["records"]:
+            return "$.records"
+        if report["passed"] is not True:
+            return "$.passed"
     elif check == "repeat":
         issue = locate_repeat_failure(report["benchmark"], "$.benchmark")
         if issue:
@@ -174,6 +184,7 @@ def main() -> int:
             ["--workers", "1", "2", "4", "--vehicles", "96",
              "--episodes", "24" if full else "4", "--rounds", "3" if full else "1"],
         ),
+        ("behavior", "tools.v3_m0a_neutral_behavior", ["--out-dir", str(directory / "behavior-runs")]),
     )
     results = {}
     reports = {}
