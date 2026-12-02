@@ -7,6 +7,7 @@ from tools.v3_m0a_mobility_parallel import summarize_batch
 from tools.v3_m0a_mobility_regression import locate_failure
 from tools.v3_m0a_mobility_scale import analyze_output
 from tools.v3_m0a_auxdata_probe import MOTION_EXPECTED, expected_records
+from tools.v3_m0a_skill_semantics import analyze as analyze_skill_semantics
 from tools.v3_m0a_spike1 import check_motion_behavior, parse_marker_line, summarize, summarize_repeats
 
 
@@ -237,3 +238,32 @@ def test_machine_readable_motion_contract_keeps_frozen_codes_unique() -> None:
     assert spec["enums"]["reason"]["UNKNOWN_SKILL"] == 2
     for values in spec["enums"].values():
         assert len(values.values()) == len(set(values.values()))
+
+
+def test_skill_semantics_analysis_requires_tactical_state_changes() -> None:
+    records = [
+        {"event": "terrain", "profile": "dted", "elev_a": 2100, "elev_b": 2300},
+        *[
+            {"event": "skill_enter", "skill": skill, "accepted": 1}
+            for skill in ("ADVANCE_COVER", "EVADE_NOTCH", "SEARCH_ACTIVE", "EMCON_SILENT")
+        ],
+        {"event": "sample", "unit": "TANK1", "phase": "initial", "lat": 39.2, "lon": -106.8},
+        {
+            "event": "sample", "unit": "TANK1", "phase": "advanced", "lat": 39.201,
+            "lon": -106.8, "route_size": 3, "speed": 20,
+        },
+        {"event": "sample", "unit": "AIR1", "phase": "initial", "heading": 0},
+        {"event": "sample", "unit": "AIR1", "phase": "notching", "heading": 90},
+        {"event": "sample", "unit": "SAM1", "phase": "silent", "sensor_on": 0},
+        {
+            "event": "sample", "unit": "SAM1", "phase": "active", "sensor_on": 1,
+            "active_track_count": 1,
+        },
+        {"event": "sample", "unit": "SAM1", "phase": "silent_again", "sensor_on": 0},
+    ]
+
+    result = analyze_skill_semantics(records, "dted")
+    assert result["passed"] is True
+
+    records[-2]["active_track_count"] = 0
+    assert analyze_skill_semantics(records, "dted")["checks"]["search_active_enables_search_and_tracks"] is False

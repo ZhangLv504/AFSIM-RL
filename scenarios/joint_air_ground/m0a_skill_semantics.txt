@@ -1,0 +1,203 @@
+# V3-M0a Spike 2 micro-scenario for four script-owned skill primitives.
+end_time 14 sec
+multi_threading false
+random_seed 1
+
+@TERRAIN_BLOCK@
+
+route M0A_ADVANCE_COVER_ROUTE
+   position 39.200000n 106.800000w altitude 0 m agl speed 20 m/s
+   position 39.205000n 106.800000w altitude 0 m agl speed 20 m/s
+   position 39.210000n 106.795000w altitude 0 m agl speed 20 m/s
+end_route
+
+platform_type M0A_SKILL_TANK WSF_PLATFORM
+   category land
+   mover WSF_GROUND_MOVER
+      update_interval 0.1 sec
+      maximum_speed 30 m/s
+   end_mover
+
+   processor advance_skill WSF_STATE_MACHINE
+      state BOOT
+         next_state ADVANCE_COVER
+            return true;
+         end_next_state
+      end_state
+      state ADVANCE_COVER
+         on_entry
+            bool accepted = PLATFORM.FollowRoute("M0A_ADVANCE_COVER_ROUTE");
+            writeln("M0A_S2|event=skill_enter|unit=", PLATFORM.Name(),
+                    "|skill=ADVANCE_COVER|t=", TIME_NOW, "|accepted=", accepted);
+         end_on_entry
+      end_state
+
+      execute at_time 1 sec absolute
+         STATE_MACHINE.Evaluate("BOOT");
+      end_execute
+   end_processor
+end_platform_type
+
+platform_type M0A_SKILL_AIRCRAFT WSF_PLATFORM
+   category air
+   mover WSF_AIR_MOVER
+      update_interval 0.1 sec
+      route
+         position 39.250000n 106.700000w altitude 10000 m speed 200 m/s
+         position 39.450000n 106.700000w altitude 10000 m speed 200 m/s
+      end_route
+   end_mover
+
+   processor evade_skill WSF_STATE_MACHINE
+      state BOOT
+         next_state EVADE_NOTCH
+            return true;
+         end_next_state
+      end_state
+      state EVADE_NOTCH
+         on_entry
+            bool accepted = PLATFORM.TurnToHeading(90.0);
+            writeln("M0A_S2|event=skill_enter|unit=", PLATFORM.Name(),
+                    "|skill=EVADE_NOTCH|t=", TIME_NOW, "|accepted=", accepted);
+         end_on_entry
+      end_state
+
+      execute at_time 2 sec absolute
+         STATE_MACHINE.Evaluate("BOOT");
+      end_execute
+   end_processor
+end_platform_type
+
+platform_type M0A_SKILL_SAM WSF_PLATFORM
+   category land
+   sensor search WSF_GEOMETRIC_SENSOR
+      mode search
+         frame_time 1 sec
+         maximum_range 200 km
+         azimuth_field_of_view -180 deg 180 deg
+         elevation_field_of_view -90 deg 90 deg
+         reports_range
+         reports_bearing
+         reports_elevation
+         reports_velocity
+         reports_side
+         reports_type
+      end_mode
+      off
+      ignore_same_side
+      internal_link track_mgr
+   end_sensor
+
+   processor track_mgr WSF_TRACK_PROCESSOR
+      master_track_processor
+      update_interval 0.5 sec
+      report_interval 0.5 sec
+      purge_interval 60 sec
+      drop_after_inactive 30 sec
+   end_processor
+
+   processor emcon_skill WSF_STATE_MACHINE
+      state REQUEST_SILENT
+         next_state EMCON_SILENT
+            return true;
+         end_next_state
+      end_state
+      state EMCON_SILENT
+         on_entry
+            bool accepted = PLATFORM.TurnSensorOff("search");
+            if (!accepted)
+            {
+               accepted = PLATFORM.Sensor("search").IsTurnedOff();
+            }
+            writeln("M0A_S2|event=skill_enter|unit=", PLATFORM.Name(),
+                    "|skill=EMCON_SILENT|t=", TIME_NOW, "|accepted=", accepted);
+         end_on_entry
+      end_state
+      state SEARCH_ACTIVE
+         on_entry
+            bool accepted = PLATFORM.TurnSensorOn("search");
+            writeln("M0A_S2|event=skill_enter|unit=", PLATFORM.Name(),
+                    "|skill=SEARCH_ACTIVE|t=", TIME_NOW, "|accepted=", accepted);
+         end_on_entry
+      end_state
+      state REQUEST_ACTIVE
+         next_state SEARCH_ACTIVE
+            return true;
+         end_next_state
+      end_state
+
+      execute at_time 0.1 sec absolute
+         STATE_MACHINE.Evaluate("REQUEST_SILENT");
+      end_execute
+      execute at_time 5 sec absolute
+         STATE_MACHINE.Evaluate("REQUEST_ACTIVE");
+      end_execute
+      execute at_time 10 sec absolute
+         STATE_MACHINE.Evaluate("REQUEST_SILENT");
+      end_execute
+   end_processor
+end_platform_type
+
+platform TANK1 M0A_SKILL_TANK
+   side blue
+   position 39.200000n 106.800000w altitude 0 m agl
+end_platform
+
+platform AIR1 M0A_SKILL_AIRCRAFT
+   side blue
+   heading 0 deg
+end_platform
+
+platform SAM1 M0A_SKILL_SAM
+   side red
+   position 39.250000n 106.750000w altitude 0 m agl
+end_platform
+
+script void SampleTerrain()
+   WsfTerrain terrain = WsfTerrain();
+   writeln("M0A_S2|event=terrain|profile=@TERRAIN_PROFILE@|t=", TIME_NOW,
+           "|elev_a=", terrain.TerrainElevInterp(39.200, -106.800),
+           "|elev_b=", terrain.TerrainElevInterp(39.300, -106.700));
+end_script
+
+script void SampleTank(string phase)
+   WsfPlatform tank = WsfSimulation.FindPlatform("TANK1");
+   writeln("M0A_S2|event=sample|unit=TANK1|phase=", phase, "|t=", TIME_NOW,
+           "|lat=", tank.Latitude(), "|lon=", tank.Longitude(), "|speed=", tank.Speed(),
+           "|route_size=", tank.Mover().Route().Size(),
+           "|height_agl=", tank.HeightAboveTerrain());
+end_script
+
+script void SampleAircraft(string phase)
+   WsfPlatform aircraft = WsfSimulation.FindPlatform("AIR1");
+   writeln("M0A_S2|event=sample|unit=AIR1|phase=", phase, "|t=", TIME_NOW,
+           "|heading=", aircraft.Heading(), "|altitude=", aircraft.Altitude(),
+           "|speed=", aircraft.Speed());
+end_script
+
+script void SampleSam(string phase)
+   WsfPlatform sam = WsfSimulation.FindPlatform("SAM1");
+   WsfSensor radar = sam.Sensor("search");
+   writeln("M0A_S2|event=sample|unit=SAM1|phase=", phase, "|t=", TIME_NOW,
+           "|sensor_on=", radar.IsTurnedOn(), "|active_track_count=", radar.ActiveTrackCount(),
+           "|track_count=", sam.MasterTrackList().Count());
+end_script
+
+execute at_time 0.25 sec absolute
+   SampleTerrain();
+end_execute
+execute at_time 0.5 sec absolute
+   SampleTank("initial");
+   SampleAircraft("initial");
+   SampleSam("silent");
+end_execute
+execute at_time 8 sec absolute
+   SampleAircraft("notching");
+end_execute
+execute at_time 8 sec absolute
+   SampleTank("advanced");
+   SampleSam("active");
+end_execute
+execute at_time 12 sec absolute
+   SampleSam("silent_again");
+end_execute
