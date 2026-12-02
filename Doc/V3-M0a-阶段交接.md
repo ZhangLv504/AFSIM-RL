@@ -117,9 +117,11 @@ $probeDll = Join-Path $buildDir "Release/wsf_m0a_auxdata_probe.dll"
 .\tools\run_v3_m0a_isolated_auxdata.ps1 -Revision 329d346
 ```
 
-默认导出 `HEAD`。基础快照包含 11 个文件，额外的无武装行为工具和场景按指定修订所含文件导出，当前完整快照共 15 个文件。用 `-Revision` 指定其他提交，或用 `-AfsimRoot`、`-PythonExe`、`-ReportRoot` 指定本地路径。每次运行创建新的证据目录，`isolation-summary.json` 记录源提交、构建产物路径、各阶段日志和回归摘要。失败时退出码为 2，并在 `failed_step` 记录发生问题的阶段。
+默认导出 `HEAD`。基础快照包含 11 个文件，额外的无武装行为文件和运动仲裁合约场景按指定修订所含文件导出，当前完整快照共 16 个文件。用 `-Revision` 指定其他提交，或用 `-AfsimRoot`、`-PythonExe`、`-ReportRoot` 指定本地路径。每次运行创建新的证据目录，`isolation-summary.json` 记录源提交、构建产物路径、各阶段日志和回归摘要。失败时退出码为 2，并在 `failed_step` 记录发生问题的阶段。
 
 命令已从提交 `df56de6` 完成独立构建，快速回归的 23 次仿真全通过。缺少 SDK 及旧提交缺少所需源码的工况分别定位到 `dependencies` 和 `snapshot`。通过验收的运行摘要位于 `workspace/v3_m0a/isolated-regression/one-shot-037e4ba7/isolation-summary.json`。本机的 Windows PowerShell 执行策略禁止运行脚本，以上验收使用 PowerShell 7。
+
+提交 `e570fdf` 的 16 文件 Git 快照也已在仓库外重新配置并构建 DLL。快速回归的 27 次真引擎运行全部通过，其中运动仲裁合约的请求、双端回执、生命周期事件和路线采样与开发工作区一致。摘要位于 `workspace/v3_m0a/isolated-regression/one-shot-ea2d31b5/isolation-summary.json`。
 
 ## 无武装固定标记回显实测
 

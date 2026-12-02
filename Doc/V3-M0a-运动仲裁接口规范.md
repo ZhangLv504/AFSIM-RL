@@ -114,7 +114,7 @@ cmake --build workspace/v3_m0a/auxdata-probe-build --config Release
 .\.venv\Scripts\python.exe -m tools.v3_m0a_auxdata_probe --motion-contract
 ```
 
-两次 AFSIM 2.9 运行的请求、脚本回执、C++ 读取回执、生命周期事件和路线采样完全一致，摘要位于 `workspace/v3_m0a/auxdata-probe-runs/auxdata-irc07xwp/` 与 `auxdata-ovsgj_db/`。含本合约的最终快速回归摘要位于 `workspace/v3_m0a/regression/quick-iwx8zcw8/summary.json`。
+两次 AFSIM 2.9 运行的请求、脚本回执、C++ 读取回执、生命周期事件和路线采样完全一致，摘要位于 `workspace/v3_m0a/auxdata-probe-runs/auxdata-irc07xwp/` 与 `auxdata-ovsgj_db/`。含本合约的最终快速回归摘要位于 `workspace/v3_m0a/regression/quick-iwx8zcw8/summary.json`。提交 `e570fdf` 的 16 文件 Git 快照在仓库外重新构建后，27 次真引擎快速回归同样通过；摘要位于 `workspace/v3_m0a/isolated-regression/one-shot-ea2d31b5/isolation-summary.json`。
 
 ## 8. 冻结结论与 M0b 输入
 
