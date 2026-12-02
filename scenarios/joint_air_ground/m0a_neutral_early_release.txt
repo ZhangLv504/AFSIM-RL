@@ -1,4 +1,4 @@
-# Compare explicit early release with the neutral timed-hold fixture.
+# Compare two early-resume paths with the neutral timed-hold fixture.
 include m0a_neutral_continue_hold.txt
 
 platform EARLY_RELEASE M0A_BEHAVIOR_VEHICLE
@@ -8,47 +8,81 @@ platform EARLY_RELEASE M0A_BEHAVIOR_VEHICLE
    end_route
 end_platform
 
-execute at_time 10 sec absolute
+platform CRUISE_RESUME M0A_BEHAVIOR_VEHICLE
+   route
+      position 39.000000n 1.000000e speed 20 m/s
+      position 39.010000n 1.000000e speed 20 m/s
+   end_route
+end_platform
+
+script void SampleEarlyResumeCases()
    SampleBehavior("EARLY_RELEASE");
+   SampleBehavior("CRUISE_RESUME");
+end_script
+
+script void SampleCruiseResumeRoute()
+   WsfPlatform vehicle = WsfSimulation.FindPlatform("CRUISE_RESUME");
+   WsfRoute route = vehicle.Mover().Route();
+   if (route.Size() == 2)
+   {
+      WsfWaypoint start = route.Waypoint(0);
+      WsfWaypoint finish = route.Waypoint(1);
+      writeln("M0A_BEHAVIOR|event=route|case=CRUISE_RESUME|t=", TIME_NOW,
+              "|start_north=", start.Latitude() - 39.0, "|start_east=", start.Longitude() - 1.0,
+              "|end_north=", finish.Latitude() - 39.0, "|end_east=", finish.Longitude() - 1.0);
+   }
+end_script
+
+execute at_time 10 sec absolute
+   SampleEarlyResumeCases();
    WsfPlatform vehicle = WsfSimulation.FindPlatform("EARLY_RELEASE");
    vehicle.Pause(30.0);
    writeln("M0A_BEHAVIOR|event=choice|case=EARLY_RELEASE|t=", TIME_NOW, "|behavior=hold");
+   WsfPlatform cruiseVehicle = WsfSimulation.FindPlatform("CRUISE_RESUME");
+   cruiseVehicle.Pause(30.0);
+   writeln("M0A_BEHAVIOR|event=choice|case=CRUISE_RESUME|t=", TIME_NOW, "|behavior=hold");
 end_execute
 
 execute at_time 10.1 sec absolute
-   SampleBehavior("EARLY_RELEASE");
+   SampleEarlyResumeCases();
 end_execute
 
 execute at_time 19.9 sec absolute
    SampleBehavior("CONTINUE");
-   SampleBehavior("EARLY_RELEASE");
+   SampleEarlyResumeCases();
 end_execute
 
 execute at_time 20 sec absolute
-   SampleBehavior("EARLY_RELEASE");
+   SampleEarlyResumeCases();
+   SampleCruiseResumeRoute();
    WsfPlatform vehicle = WsfSimulation.FindPlatform("EARLY_RELEASE");
    vehicle.Unpause();
    writeln("M0A_BEHAVIOR|event=choice|case=EARLY_RELEASE|t=", TIME_NOW, "|behavior=release");
+   WsfPlatform cruiseVehicle = WsfSimulation.FindPlatform("CRUISE_RESUME");
+   bool accepted = cruiseVehicle.GoToSpeed(20.0, 0.0, true);
+   writeln("M0A_BEHAVIOR|event=choice|case=CRUISE_RESUME|t=", TIME_NOW, "|behavior=release|accepted=", accepted);
 end_execute
 
 execute at_time 20.1 sec absolute
    SampleBehavior("CONTINUE");
-   SampleBehavior("EARLY_RELEASE");
+   SampleEarlyResumeCases();
+   SampleCruiseResumeRoute();
 end_execute
 
 execute at_time 21 sec absolute
    SampleBehavior("CONTINUE");
-   SampleBehavior("EARLY_RELEASE");
+   SampleEarlyResumeCases();
 end_execute
 
 execute at_time 29.9 sec absolute
-   SampleBehavior("EARLY_RELEASE");
+   SampleEarlyResumeCases();
 end_execute
 
 execute at_time 30.1 sec absolute
-   SampleBehavior("EARLY_RELEASE");
+   SampleEarlyResumeCases();
+   SampleCruiseResumeRoute();
 end_execute
 
 execute at_time 31 sec absolute
-   SampleBehavior("EARLY_RELEASE");
+   SampleEarlyResumeCases();
 end_execute

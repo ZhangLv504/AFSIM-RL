@@ -110,20 +110,20 @@ def check_records(records: list[dict[str, Any]]) -> dict[str, bool]:
     return checks
 
 
-def check_early_release(records: list[dict[str, Any]]) -> dict[str, bool]:
+def check_early_release(records: list[dict[str, Any]], case: str = "EARLY_RELEASE") -> dict[str, bool]:
     choices = [
         (entry.get("t"), entry.get("behavior"))
         for entry in records
-        if entry.get("event") == "choice" and entry.get("case") == "EARLY_RELEASE"
+        if entry.get("event") == "choice" and entry.get("case") == case
     ]
     reference_times = {time for _, time in EARLY_RELEASE_REFERENCES + DEADLINE_REFERENCES}
     reference_times.add(PAUSE_TIME)
-    expected_keys = {(time, "EARLY_RELEASE") for time in EARLY_SAMPLE_TIMES} | {
+    expected_keys = {(time, case) for time in EARLY_SAMPLE_TIMES} | {
         (time, "CONTINUE") for time in reference_times
     }
     comparison_records = [
         entry for entry in records
-        if entry.get("case") == "EARLY_RELEASE"
+        if entry.get("case") == case
         or (entry.get("t"), entry.get("case")) in expected_keys
     ]
     samples = validated_samples(comparison_records, expected_keys)
@@ -140,7 +140,7 @@ def check_early_release(records: list[dict[str, Any]]) -> dict[str, bool]:
     if samples is None:
         return checks
 
-    early = {time: samples[time, "EARLY_RELEASE"] for time in EARLY_SAMPLE_TIMES}
+    early = {time: samples[time, case] for time in EARLY_SAMPLE_TIMES}
     reference = {time: samples[time, "CONTINUE"] for time in reference_times}
     hold_start = early[PAUSE_TIME]
     checks["early_release_initial_state_matches"] = (
@@ -178,20 +178,48 @@ def check_early_release(records: list[dict[str, Any]]) -> dict[str, bool]:
     return checks
 
 
+def check_cruise_resume(records: list[dict[str, Any]]) -> dict[str, bool]:
+    case = "CRUISE_RESUME"
+    checks = check_early_release(records, case)
+    acceptance = [
+        (entry.get("t"), entry.get("accepted"))
+        for entry in records
+        if entry.get("case") == case and entry.get("event") == "choice" and entry.get("behavior") == "release"
+    ]
+    route_samples = [
+        tuple(entry.get(name) for name in ("t", "start_north", "start_east", "end_north", "end_east"))
+        for entry in records
+        if entry.get("case") == case and entry.get("event") == "route"
+    ]
+    checks["cruise_resume_command_accepted"] = acceptance == [(EARLY_RELEASE_TIME, 1)]
+    checks["cruise_resume_waypoints_match"] = route_samples == [
+        (time, 0, 0, 0.01, 0) for time in (EARLY_RELEASE_TIME, 20.1, 30.1)
+    ]
+    return checks
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mission", type=Path, default=root / "afsim2.9en" / "bin" / "mission.exe")
     parser.add_argument("--out-dir", type=Path, default=root / "workspace" / "v3_m0a" / "neutral-behavior")
     parser.add_argument("--out", type=Path, help="指定摘要 JSON 的输出位置")
-    parser.add_argument("--early-release", action="store_true", help="检查提前解除停留后的速度及位置连续性")
+    resume_mode = parser.add_mutually_exclusive_group()
+    resume_mode.add_argument("--early-release", action="store_true", help="检查显式解除后的速度及位置连续性")
+    resume_mode.add_argument("--cruise-resume", action="store_true", help="检查保留路线的巡航速度恢复")
     args = parser.parse_args()
 
-    scenario_name = "m0a_neutral_early_release.txt" if args.early_release else "m0a_neutral_continue_hold.txt"
+    compare_early_resume = args.early_release or args.cruise_resume
+    scenario_name = "m0a_neutral_early_release.txt" if compare_early_resume else "m0a_neutral_continue_hold.txt"
     scenario = root / "scenarios" / "joint_air_ground" / scenario_name
     output = args.out_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(mkdtemp(prefix="early-release-" if args.early_release else "behavior-", dir=output))
+    prefix = "behavior-"
+    if args.early_release:
+        prefix = "early-release-"
+    elif args.cruise_resume:
+        prefix = "cruise-resume-"
+    run_dir = Path(mkdtemp(prefix=prefix, dir=output))
     code, stdout, stderr, _elapsed = run_mission(args.mission.resolve(), scenario, run_dir, 30)
     stdout_log = run_dir / "stdout.log"
     stderr_log = run_dir / "stderr.log"
@@ -199,11 +227,13 @@ def main() -> int:
     stderr_log.write_text(stderr, encoding="utf-8")
     records = parse_records(stdout, "M0A_BEHAVIOR|")
     base_records = records
-    if args.early_release:
+    if compare_early_resume:
         base_records = [entry for entry in records if entry.get("case") in CASES and entry.get("t") in SAMPLE_TIMES]
     checks = {"process_ok": code == 0 and not stderr.strip(), **check_records(base_records)}
     if args.early_release:
         checks.update(check_early_release(records))
+    elif args.cruise_resume:
+        checks.update(check_cruise_resume(records))
     passed = all(checks.values())
     report = {"passed": passed, "exit_code": code, "checks": checks, "records": records}
     summary = args.out.resolve() if args.out is not None else run_dir / "summary.json"
