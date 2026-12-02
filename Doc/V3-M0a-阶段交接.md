@@ -91,6 +91,23 @@ cmake --build workspace/v3_m0a/auxdata-probe-build --config Release
 
 快速模式已实测默认跳过、启用通过和缺失 DLL 报错三种状态。三次回归的四项脚本检查和两组对照均通过，51 项单元测试通过。
 
+### 只读探针独立构建复验
+
+从提交 `329d346` 导出 11 个文件到仓库外的临时目录。在前述六文件快照之外，加入只读探针的 Python 模块、CMake 工程及 C++ 源码、两个无武装辅助数据场景。使用本机已构建的 AFSIM 2.9 SDK 和 Visual Studio 2019 在新目录编译 Release DLL。
+
+```powershell
+cmake -S $probeSource -B $buildDir -G "Visual Studio 16 2019" -A x64 "-DAFSIM_ROOT=$sdkRoot"
+cmake --build $buildDir --config Release
+$probeDll = Join-Path $buildDir "Release/wsf_m0a_auxdata_probe.dll"
+& $pythonPath -s -m tools.v3_m0a_mobility_regression --profile quick --mission $standardMission --with-auxdata --auxdata-mission $probeMission --auxdata-plugin $probeDll --out-dir $reportPath
+```
+
+在快照源码根目录运行。路径变量分别指向快照中的探针工程、新构建目录及报告目录，以及本机的 SDK、Python、脚本回归宿主和 SDK Release 宿主。MSBuild 对临时目录内的增量构建给出 `MSB8029` 警告，本次验证采用新目录全量构建。
+
+快速回归共启动 23 次引擎，其中脚本检查 21 次、C++ 探针 2 次。四项脚本检查、两组跨报告对照和 C++ 探针全部通过。与开发工作区报告 `workspace/v3_m0a/regression/quick-pvlnzy5r/` 对照，六组脚本采样和四组 C++ 探针发布与读取记录均一致。
+
+构建日志及本机验收报告位于 `workspace/v3_m0a/isolated-regression/329d346-auxdata-3f5e9dc6/`，其中 `quick-iignzm2p/summary.json` 为运行摘要。
+
 ## 待验证项
 
 | 项目 | 当前证据边界 |
