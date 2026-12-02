@@ -1,0 +1,33 @@
+# A single passive platform echoes two fixed diagnostic values.
+end_time 3 sec
+multi_threading false
+random_seed 1
+
+platform M0A_AUX_ECHO_PROBE WSF_PLATFORM
+   position 0n 0e
+
+   script void EchoMarker()
+      if (PLATFORM.AuxDataExists("m0a_diagnostic_echo_sequence"))
+      {
+         int sequence = PLATFORM.AuxDataInt("m0a_diagnostic_echo_sequence");
+         writeln("M0A_AUX_READ|source=script|platform=", PLATFORM.Name(), "|t=", TIME_NOW,
+                 "|status=ok|seq=", sequence);
+      }
+      else
+      {
+         writeln("M0A_AUX_READ|source=script|platform=", PLATFORM.Name(), "|t=", TIME_NOW, "|status=missing");
+      }
+   end_script
+
+   execute at_time 0.5 sec absolute
+      EchoMarker();
+   end_execute
+
+   execute at_time 1.5 sec absolute
+      EchoMarker();
+   end_execute
+
+   execute at_time 2.5 sec absolute
+      EchoMarker();
+   end_execute
+end_platform

@@ -1,4 +1,4 @@
-"""Run the isolated, read-only AFSIM auxiliary-data probe."""
+"""Run isolated AFSIM auxiliary-data diagnostics on passive platforms."""
 
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ from tools.v3_m0a_spike1 import parse_records
 
 
 PLATFORM = "M0A_AUX_PROBE"
+ECHO_PLATFORM = "M0A_AUX_ECHO_PROBE"
 PLUGIN = "wsf_m0a_auxdata_probe.dll"
+READ_ONLY_CASES = ("normal", "wrong_type")
 CASES = {
     "normal": {
         "writes": [(1, "integer", 1), (2, "integer", 2)],
@@ -23,6 +25,10 @@ CASES = {
     "wrong_type": {
         "writes": [(1, "string", None)],
         "reads": [(0.5, "missing", None), (1.5, "wrong_type", None), (2.5, "wrong_type", None)],
+    },
+    "echo": {
+        "writes": [(1, "integer", 1), (2, "integer", 2)],
+        "reads": [(0.5, "missing", None), (1.5, "ok", 1), (2.5, "ok", 2)],
     },
 }
 
@@ -52,10 +58,13 @@ def run_case(mission: Path, scenario: Path, run_dir: Path, plugin_dir: Path, cas
         "reads": parse_records(stdout, "M0A_AUX_READ|"),
     }
     checks = {"process_ok": exit_code == 0 and not stderr.strip()}
+    platform = ECHO_PLATFORM if case == "echo" else PLATFORM
     for stream in records:
         expected_records = []
         for time, status, sequence in CASES[case][stream]:
-            record = {"t": time, "platform": PLATFORM, "status": status}
+            record = {"t": time, "platform": platform, "status": status}
+            if case == "echo":
+                record["source"] = "cpp" if stream == "writes" else "script"
             if sequence is not None:
                 record["seq"] = sequence
             expected_records.append(record)
@@ -88,6 +97,7 @@ def main() -> int:
     )
     parser.add_argument("--out-dir", type=Path, default=workspace / "auxdata-probe-runs")
     parser.add_argument("--out", type=Path, help="write the summary to this JSON path")
+    parser.add_argument("--echo", action="store_true", help="run only the fixed C++-to-script diagnostic echo")
     args = parser.parse_args()
     mission, plugin = args.mission.resolve(), args.plugin.resolve()
     summary_path = args.out.resolve() if args.out is not None else None
@@ -115,7 +125,7 @@ def main() -> int:
     shutil.copy2(plugin, plugin_dir / PLUGIN)
     scenarios = root / "scenarios" / "joint_air_ground"
     results = {}
-    for case in CASES:
+    for case in ("echo",) if args.echo else READ_ONLY_CASES:
         scenario = scenarios / f"m0a_auxdata_{case}.txt"
         result = run_case(mission, scenario, run_dir / case, plugin_dir, case)
         results[case] = result

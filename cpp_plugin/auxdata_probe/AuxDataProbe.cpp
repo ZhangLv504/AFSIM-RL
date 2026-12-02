@@ -14,6 +14,8 @@ namespace
 constexpr const char* kExtension = "wsf_m0a_auxdata_probe";
 constexpr const char* kPlatform = "M0A_AUX_PROBE";
 constexpr const char* kMarker = "m0a_diagnostic_sequence";
+constexpr const char* kEchoPlatform = "M0A_AUX_ECHO_PROBE";
+constexpr const char* kEchoMarker = "m0a_diagnostic_echo_sequence";
 
 void Sample(const WsfSimulation& simulation)
 {
@@ -42,19 +44,37 @@ void Sample(const WsfSimulation& simulation)
     std::cout << std::endl;
 }
 
+void PublishEchoMarker(WsfSimulation& simulation, int sequence)
+{
+    WsfPlatform* platform = simulation.GetPlatformByName(kEchoPlatform);
+    if (platform == nullptr || simulation.GetPlatformCount() != 1)
+    {
+        return;
+    }
+
+    platform->GetAuxData().Assign(kEchoMarker, sequence);
+    std::cout << "M0A_AUX_WRITE|source=cpp|platform=" << kEchoPlatform << "|t=" << simulation.GetSimTime()
+              << "|status=integer|seq=" << sequence << std::endl;
+}
+
 class SimulationProbe final : public WsfSimulationExtension
 {
     void Start() override
     {
         auto& simulation = GetSimulation();
-        if (simulation.GetPlatformByName(kPlatform) == nullptr)
+        if (simulation.GetPlatformByName(kPlatform) != nullptr)
         {
-            return;
+            // Sample at times distinct from the script's publications.
+            for (double time : {0.5, 1.5, 2.5})
+            {
+                simulation.AddEventT<WsfOneShotEvent>(time, [&simulation]() { Sample(simulation); });
+            }
         }
-        // Sample at times distinct from the script's publications.
-        for (double time : {0.5, 1.5, 2.5})
+        if (simulation.GetPlatformByName(kEchoPlatform) != nullptr && simulation.GetPlatformCount() == 1)
         {
-            simulation.AddEventT<WsfOneShotEvent>(time, [&simulation]() { Sample(simulation); });
+            // This fixture receives only two fixed diagnostic values.
+            simulation.AddEventT<WsfOneShotEvent>(1.0, [&simulation]() { PublishEchoMarker(simulation, 1); });
+            simulation.AddEventT<WsfOneShotEvent>(2.0, [&simulation]() { PublishEchoMarker(simulation, 2); });
         }
     }
 };
