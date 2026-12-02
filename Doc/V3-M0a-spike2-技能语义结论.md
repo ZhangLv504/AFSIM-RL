@@ -34,6 +34,14 @@ DTED 与平地各运行 10 次，共 20 次 AFSIM 2.9 仿真。每组的结构�
 - `workspace/v3_m0a/skill-semantics/dted-g0ua6u2e/summary.json`
 - `workspace/v3_m0a/skill-semantics/flat-pb7soj6c/summary.json`
 
+提交 `7fffa44` 的四个必要文件已导出到仓库外临时目录，在清空进程 `PYTHONPATH` 和 `PYTHONHOME` 后使用本机引擎与 DTED 复验。DTED/平地各 10 次全部通过且组内记录一致：
+
+```powershell
+.\tools\run_v3_m0a_isolated_skill_semantics.ps1 -Revision 7fffa44
+```
+
+独立复验摘要位于 `workspace/v3_m0a/isolated-skill-semantics/snapshot-1fb1d15e/isolation-summary.json`，两组原始汇总与日志保存在同一目录。
+
 本轮轻量场景的进程总耗时中位数约为 DTED `0.239 s`、平地 `0.208 s`。这些数字只用于确认工具能记录差异，不能替代 Spike 3 的完整联合负载吞吐验收。
 
 ## 能力边界
