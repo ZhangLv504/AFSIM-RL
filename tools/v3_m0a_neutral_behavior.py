@@ -1,4 +1,4 @@
-"""验证隔离无武装场景中的继续行驶、定点停留和到期恢复。"""
+"""验证隔离无武装场景中的继续行驶、定点停留和恢复。"""
 
 from __future__ import annotations
 
@@ -18,6 +18,10 @@ RESUME_TIME = 30
 SAMPLE_TIMES = (PAUSE_TIME, 10.1, 11, 18, 24, 29.9, 30.1, 31, 38)
 # Compare positions after equal amounts of movement from the split point.
 RESUME_REFERENCE_TIMES = ((30.1, 10.1), (31, 11), (38, 18))
+EARLY_RELEASE_TIME = 20
+EARLY_SAMPLE_TIMES = (PAUSE_TIME, 10.1, 19.9, EARLY_RELEASE_TIME, 20.1, 21, 29.9, 30.1, 31)
+EARLY_RELEASE_REFERENCES = ((20.1, 10.1), (21, 11))
+DEADLINE_REFERENCES = ((29.9, 19.9), (30.1, 20.1), (31, 21))
 POSITION_TOLERANCE_DEG = 1e-7
 SPEED_TOLERANCE_MPS = 0.01
 CRUISE_SPEED_MPS = 20.0
@@ -30,16 +34,12 @@ def same_position(first: dict[str, Any], second: dict[str, Any]) -> bool:
     )
 
 
-def check_records(records: list[dict[str, Any]]) -> dict[str, bool]:
-    choices = [
-        (entry.get("t"), entry.get("case"), entry.get("behavior"))
-        for entry in records
-        if entry.get("event") == "choice"
-    ]
+def validated_samples(
+    records: list[dict[str, Any]], expected_keys: set[tuple[int | float, str]]
+) -> dict[tuple[int | float, str], dict[str, Any]] | None:
     samples = [entry for entry in records if entry.get("event") == "sample"]
     by_time_and_case = {(entry.get("t"), entry.get("case")): entry for entry in samples}
-    expected_keys = {(time, case) for time in SAMPLE_TIMES for case in CASES}
-    samples_complete = (
+    if (
         len(samples) == len(expected_keys)
         and by_time_and_case.keys() == expected_keys
         and all(
@@ -47,11 +47,21 @@ def check_records(records: list[dict[str, Any]]) -> dict[str, bool]:
             for entry in samples
             for value in (entry.get("north_deg"), entry.get("east_deg"), entry.get("speed_mps"))
         )
-    )
+    ):
+        return by_time_and_case
+    return None
 
+
+def check_records(records: list[dict[str, Any]]) -> dict[str, bool]:
+    choices = [
+        (entry.get("t"), entry.get("case"), entry.get("behavior"))
+        for entry in records
+        if entry.get("event") == "choice"
+    ]
+    by_time_and_case = validated_samples(records, {(time, case) for time in SAMPLE_TIMES for case in CASES})
     checks = {
         "expected_behavior_choices": choices == [(PAUSE_TIME, "CONTINUE", "continue"), (PAUSE_TIME, "HOLD", "hold")],
-        "samples_complete": samples_complete,
+        "samples_complete": by_time_and_case is not None,
         "initial_states_match": False,
         "continue_moves_along_route": False,
         "hold_stays_at_start_of_pause": False,
@@ -59,7 +69,7 @@ def check_records(records: list[dict[str, Any]]) -> dict[str, bool]:
         "resume_matches_reference_route": False,
         "two_waypoint_routes_active": False,
     }
-    if not samples_complete:
+    if by_time_and_case is None:
         return checks
 
     moving = [by_time_and_case[time, "CONTINUE"] for time in SAMPLE_TIMES]
@@ -94,7 +104,76 @@ def check_records(records: list[dict[str, Any]]) -> dict[str, bool]:
         for resumed_time, reference_time in RESUME_REFERENCE_TIMES
     )
     checks["two_waypoint_routes_active"] = all(
-        sample.get("route_size") == 2 and sample.get("extrapolating") == 0 for sample in samples
+        sample.get("route_size") == 2 and sample.get("extrapolating") == 0
+        for sample in by_time_and_case.values()
+    )
+    return checks
+
+
+def check_early_release(records: list[dict[str, Any]]) -> dict[str, bool]:
+    choices = [
+        (entry.get("t"), entry.get("behavior"))
+        for entry in records
+        if entry.get("event") == "choice" and entry.get("case") == "EARLY_RELEASE"
+    ]
+    reference_times = {time for _, time in EARLY_RELEASE_REFERENCES + DEADLINE_REFERENCES}
+    reference_times.add(PAUSE_TIME)
+    expected_keys = {(time, "EARLY_RELEASE") for time in EARLY_SAMPLE_TIMES} | {
+        (time, "CONTINUE") for time in reference_times
+    }
+    comparison_records = [
+        entry for entry in records
+        if entry.get("case") == "EARLY_RELEASE"
+        or (entry.get("t"), entry.get("case")) in expected_keys
+    ]
+    samples = validated_samples(comparison_records, expected_keys)
+    checks = {
+        "early_release_choices_match": choices == [(PAUSE_TIME, "hold"), (EARLY_RELEASE_TIME, "release")],
+        "early_release_samples_complete": samples is not None,
+        "early_release_initial_state_matches": False,
+        "early_release_stays_held_until_release": False,
+        "early_release_restores_cruise_speed": False,
+        "early_release_starts_from_hold_point": False,
+        "early_release_deadline_motion_continuous": False,
+        "early_release_two_waypoint_route_active": False,
+    }
+    if samples is None:
+        return checks
+
+    early = {time: samples[time, "EARLY_RELEASE"] for time in EARLY_SAMPLE_TIMES}
+    reference = {time: samples[time, "CONTINUE"] for time in reference_times}
+    hold_start = early[PAUSE_TIME]
+    checks["early_release_initial_state_matches"] = (
+        same_position(hold_start, reference[PAUSE_TIME])
+        and abs(hold_start["speed_mps"] - CRUISE_SPEED_MPS) <= SPEED_TOLERANCE_MPS
+    )
+    checks["early_release_stays_held_until_release"] = all(
+        abs(sample["speed_mps"]) <= SPEED_TOLERANCE_MPS and same_position(sample, hold_start)
+        for time, sample in early.items()
+        if PAUSE_TIME < time <= EARLY_RELEASE_TIME
+    )
+    checks["early_release_restores_cruise_speed"] = all(
+        abs(sample["speed_mps"] - CRUISE_SPEED_MPS) <= SPEED_TOLERANCE_MPS
+        for time, sample in early.items()
+        if time > EARLY_RELEASE_TIME
+    )
+    checks["early_release_starts_from_hold_point"] = all(
+        same_position(early[time], reference[reference_time])
+        for time, reference_time in EARLY_RELEASE_REFERENCES
+    )
+
+    # Compare displacement from just before the original deadline.
+    before_deadline, reference_start = DEADLINE_REFERENCES[0]
+    checks["early_release_deadline_motion_continuous"] = all(
+        abs(
+            (early[time][axis] - early[before_deadline][axis])
+            - (reference[reference_time][axis] - reference[reference_start][axis])
+        ) <= POSITION_TOLERANCE_DEG
+        for time, reference_time in DEADLINE_REFERENCES[1:]
+        for axis in ("north_deg", "east_deg")
+    )
+    checks["early_release_two_waypoint_route_active"] = all(
+        sample.get("route_size") == 2 and sample.get("extrapolating") == 0 for sample in early.values()
     )
     return checks
 
@@ -105,19 +184,26 @@ def main() -> int:
     parser.add_argument("--mission", type=Path, default=root / "afsim2.9en" / "bin" / "mission.exe")
     parser.add_argument("--out-dir", type=Path, default=root / "workspace" / "v3_m0a" / "neutral-behavior")
     parser.add_argument("--out", type=Path, help="指定摘要 JSON 的输出位置")
+    parser.add_argument("--early-release", action="store_true", help="检查提前解除停留后的速度及位置连续性")
     args = parser.parse_args()
 
-    scenario = root / "scenarios" / "joint_air_ground" / "m0a_neutral_continue_hold.txt"
+    scenario_name = "m0a_neutral_early_release.txt" if args.early_release else "m0a_neutral_continue_hold.txt"
+    scenario = root / "scenarios" / "joint_air_ground" / scenario_name
     output = args.out_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(mkdtemp(prefix="behavior-", dir=output))
+    run_dir = Path(mkdtemp(prefix="early-release-" if args.early_release else "behavior-", dir=output))
     code, stdout, stderr, _elapsed = run_mission(args.mission.resolve(), scenario, run_dir, 30)
     stdout_log = run_dir / "stdout.log"
     stderr_log = run_dir / "stderr.log"
     stdout_log.write_text(stdout, encoding="utf-8")
     stderr_log.write_text(stderr, encoding="utf-8")
     records = parse_records(stdout, "M0A_BEHAVIOR|")
-    checks = {"process_ok": code == 0 and not stderr.strip(), **check_records(records)}
+    base_records = records
+    if args.early_release:
+        base_records = [entry for entry in records if entry.get("case") in CASES and entry.get("t") in SAMPLE_TIMES]
+    checks = {"process_ok": code == 0 and not stderr.strip(), **check_records(base_records)}
+    if args.early_release:
+        checks.update(check_early_release(records))
     passed = all(checks.values())
     report = {"passed": passed, "exit_code": code, "checks": checks, "records": records}
     summary = args.out.resolve() if args.out is not None else run_dir / "summary.json"

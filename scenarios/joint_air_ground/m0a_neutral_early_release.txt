@@ -1,0 +1,54 @@
+# Compare explicit early release with the neutral timed-hold fixture.
+include m0a_neutral_continue_hold.txt
+
+platform EARLY_RELEASE M0A_BEHAVIOR_VEHICLE
+   route
+      position 39.000000n 1.000000e speed 20 m/s
+      position 39.010000n 1.000000e speed 20 m/s
+   end_route
+end_platform
+
+execute at_time 10 sec absolute
+   SampleBehavior("EARLY_RELEASE");
+   WsfPlatform vehicle = WsfSimulation.FindPlatform("EARLY_RELEASE");
+   vehicle.Pause(30.0);
+   writeln("M0A_BEHAVIOR|event=choice|case=EARLY_RELEASE|t=", TIME_NOW, "|behavior=hold");
+end_execute
+
+execute at_time 10.1 sec absolute
+   SampleBehavior("EARLY_RELEASE");
+end_execute
+
+execute at_time 19.9 sec absolute
+   SampleBehavior("CONTINUE");
+   SampleBehavior("EARLY_RELEASE");
+end_execute
+
+execute at_time 20 sec absolute
+   SampleBehavior("EARLY_RELEASE");
+   WsfPlatform vehicle = WsfSimulation.FindPlatform("EARLY_RELEASE");
+   vehicle.Unpause();
+   writeln("M0A_BEHAVIOR|event=choice|case=EARLY_RELEASE|t=", TIME_NOW, "|behavior=release");
+end_execute
+
+execute at_time 20.1 sec absolute
+   SampleBehavior("CONTINUE");
+   SampleBehavior("EARLY_RELEASE");
+end_execute
+
+execute at_time 21 sec absolute
+   SampleBehavior("CONTINUE");
+   SampleBehavior("EARLY_RELEASE");
+end_execute
+
+execute at_time 29.9 sec absolute
+   SampleBehavior("EARLY_RELEASE");
+end_execute
+
+execute at_time 30.1 sec absolute
+   SampleBehavior("EARLY_RELEASE");
+end_execute
+
+execute at_time 31 sec absolute
+   SampleBehavior("EARLY_RELEASE");
+end_execute
