@@ -6,7 +6,9 @@ import argparse
 import json
 import math
 import re
+from collections.abc import Callable
 from pathlib import Path
+from subprocess import Popen
 from tempfile import TemporaryDirectory
 from typing import Any
 
@@ -104,9 +106,15 @@ def analyze_output(stdout: str, vehicle_count: int) -> dict[str, Any]:
 
 
 def run_case(
-    mission: Path, scenario: Path, cwd: Path, *, timeout: float, vehicle_count: int
+    mission: Path,
+    scenario: Path,
+    cwd: Path,
+    *,
+    timeout: float,
+    vehicle_count: int,
+    observe_process: Callable[[Popen[str]], None] | None = None,
 ) -> dict[str, Any]:
-    code, stdout, stderr, wall = run_mission(mission, scenario, cwd, timeout)
+    code, stdout, stderr, wall = run_mission(mission, scenario, cwd, timeout, observe_process=observe_process)
     result = {"returncode": code, "stderr": stderr, "wall_seconds": wall}
     result.update(analyze_output(stdout, vehicle_count))
     if probe_exit_code(result):

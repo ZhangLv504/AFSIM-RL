@@ -8,6 +8,7 @@ import math
 import statistics
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -168,20 +169,37 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def run_mission(mission: Path, scenario: Path, cwd: Path, timeout: float) -> tuple[int | None, str, str, float]:
+def run_mission(
+    mission: Path,
+    scenario: Path,
+    cwd: Path,
+    timeout: float,
+    *,
+    observe_process: Callable[[subprocess.Popen[str]], None] | None = None,
+) -> tuple[int | None, str, str, float]:
     started = time.perf_counter()
     try:
-        completed = subprocess.run(
+        with subprocess.Popen(
             [str(mission), "-es", str(scenario)],
             cwd=cwd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout,
-            check=False,
-        )
-        returncode, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
+        ) as process:
+            try:
+                if observe_process is not None:
+                    observe_process(process)
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+            except BaseException:
+                process.kill()
+                raise
+            returncode = process.returncode
     except (OSError, subprocess.TimeoutExpired) as error:
         returncode, stdout, stderr = None, "", str(error)
 
