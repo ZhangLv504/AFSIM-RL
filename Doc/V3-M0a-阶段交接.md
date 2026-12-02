@@ -182,6 +182,25 @@ cmake --build workspace/v3_m0a/auxdata-probe-build --config Release
 
 默认报告为 `workspace/v3_m0a/mobility_parallel_memory.json`，记录各批总耗时、采样覆盖和峰值字节数。仿真失败或采样覆盖不足的批次从内存汇总中排除。短超时对照确认失败批次被排除，相关仿真进程已退出。
 
+## 独立二维数值网格的读取与求和成本
+
+使用 Python 3.12.7 和 NumPy 2.3.5 生成三个尺寸的合成 `float32` 网格。每次完整读取本地 `.npy` 文件，以 `float64` 累加并核对总和。每种尺寸先预热一次，再计时 20 次。另跑一次记录 Python 和 NumPy 在读取及求和期间的可追踪分配峰值。 [NumPy 内存管理](https://numpy.org/doc/stable/reference/c-api/data_memory.html) · [Python 内存追踪](https://docs.python.org/3/library/tracemalloc.html)
+
+| 网格尺寸 | 数组数据量 | 读取中位数范围 | 求和中位数范围 | 追踪分配峰值 |
+|---:|---:|---:|---:|---:|
+| 256×256 | 0.25 MiB | 0.122–0.135 ms | 0.027–0.028 ms | 0.315 MiB |
+| 1024×1024 | 4 MiB | 1.086–1.134 ms | 0.452–0.475 ms | 4.065 MiB |
+| 4096×4096 | 64 MiB | 17.601–18.303 ms | 7.393–7.833 ms | 64.064 MiB |
+
+区间取两轮运行的中位数。两轮均通过尺寸、数据类型及总和检查。最大网格的读取约占读取与求和中位数之和的七成，分配峰值接近整表数据量。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.v3_m0a_grid_benchmark
+.\.venv\Scripts\python.exe -m tools.v3_m0a_grid_benchmark --out workspace/v3_m0a/grid_benchmark_repeat.json
+```
+
+首轮报告为 `workspace/v3_m0a/grid_benchmark.json`。两份报告保留逐次耗时和分配峰值字节数。
+
 ## M0a 出口条件核对
 
 [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)要求三项前置验证全部满足后才能进入 M0b。核对结果为两项有部分证据、一项待验证。当前阶段保持在 M0a。
@@ -190,7 +209,7 @@ cmake --build workspace/v3_m0a/auxdata-probe-build --config Release
 |---|---|---|---|
 | Spike 1 仲裁接口定型 | 部分覆盖 | 无武装脚本对照验证了路线覆盖、保护解除和改道被拒后的路线保留。独立探针分别验证了脚本发布到 C++ 采样，以及 C++ 发布固定标记到脚本回显。 | 正式指令交接与仲裁接口尚待验收。 |
 | Spike 2 技能语义 | 待验证 | 现有探针验证的是路线行为和固定诊断标记。 | 缺少该项对应的专项验收结果。 |
-| Spike 3 吞吐与栅格成本 | 部分覆盖 | 已测固定路线的 6、24、96 辆无武装载具。96 辆场景已有 1、2、4 个并发进程的耗时、吞吐和工作集采样峰值。 | 栅格成本和目标范围的性能取舍待验证。 |
+| Spike 3 吞吐与栅格成本 | 部分覆盖 | 已测无武装固定路线场景的规模、并发吞吐和工作集峰值。独立数值网格已有三个尺寸的读取、求和和分配成本。 | 原规划目标范围内的性能取舍待验证。 |
 
 仓库外的 297 次完整回归证明脚本侧基准可以复现。另一次独立构建加快速回归的 23 次运行验证了 C++ 只读探针的构建和加载。两组验收证据的适用范围是上述无武装场景。
 
