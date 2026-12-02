@@ -79,6 +79,18 @@ cmake --build workspace/v3_m0a/auxdata-probe-build --config Release
 
 验收覆盖脚本发布到 C++ 只读采样这一方向。插件向脚本下发指令的交接待验证。
 
+### 通过一键回归运行只读探针
+
+构建 DLL 后，用以下命令加跑 C++ 探针。默认仍运行四项脚本检查，`summary.json` 在独立的 `auxdata_probe` 字段记录 `SKIPPED`、`PASS` 或 `FAIL`。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.v3_m0a_mobility_regression --with-auxdata
+```
+
+`--auxdata-mission` 和 `--auxdata-plugin` 可指定匹配的 SDK 宿主及 DLL。启用后，详细报告为 `auxdata.json`，日志为 `auxdata.log`，两者与总摘要同目录。若 DLL 或宿主缺失，摘要记录 `failure_location` 和 `setup_error`，整次回归退出码为 2，四项脚本结果仍可单独查看。
+
+快速模式已实测默认跳过、启用通过和缺失 DLL 报错三种状态。三次回归的四项脚本检查和两组对照均通过，51 项单元测试通过。
+
 ## 待验证项
 
 | 项目 | 当前证据边界 |

@@ -167,3 +167,12 @@ def test_regression_points_to_failed_run_and_parallel_episode() -> None:
         },
     }
     assert locate_failure("parallel", parallel) == "$.groups.4.batches[1].failures[0] (episode=8)"
+
+
+def test_regression_distinguishes_auxdata_setup_and_case_failures() -> None:
+    assert locate_failure("auxdata", {"passed": False, "setup_error": "missing DLL"}) == "$.setup_error"
+    valid = {"passed": True, "checks": {"process_ok": True, "writes_match": True, "reads_match": True}}
+    invalid = {"passed": False, "checks": {**valid["checks"], "reads_match": False}}
+    report = {"passed": False, "cases": {"normal": valid, "wrong_type": invalid}}
+    assert locate_failure("auxdata", report) == "$.cases.wrong_type.checks.reads_match"
+    assert locate_failure("auxdata", {"passed": True, "cases": {"normal": valid, "wrong_type": valid}}) is None

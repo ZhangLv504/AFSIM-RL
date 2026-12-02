@@ -1,4 +1,4 @@
-"""一次运行 V3-M0a 的四项无武装地面载具检查。"""
+"""一次运行 V3-M0a 的四项无武装场景检查，可选 C++ 只读探针。"""
 
 from __future__ import annotations
 
@@ -66,6 +66,20 @@ def locate_failure(check: str, report: dict[str, Any]) -> str | None:
                 return f"{location}.records_match_serial"
         if not report["serial_reference_records"]:
             return "$.serial_reference_records"
+    elif check == "auxdata":
+        if report.get("setup_error"):
+            return "$.setup_error"
+        if set(report["cases"]) != {"normal", "wrong_type"}:
+            return "$.cases"
+        for case, result in report["cases"].items():
+            location = f"$.cases.{case}"
+            for name, passed in result["checks"].items():
+                if passed is not True:
+                    return f"{location}.checks.{name}"
+            if result["passed"] is not True:
+                return f"{location}.passed"
+        if report["passed"] is not True:
+            return "$.passed"
     return None
 
 
@@ -140,6 +154,9 @@ def main() -> int:
     parser.add_argument("--profile", choices=("quick", "full"), default="quick")
     parser.add_argument("--mission", type=Path, default=root / "afsim2.9en" / "bin" / "mission.exe")
     parser.add_argument("--out-dir", type=Path, default=root / "workspace" / "v3_m0a" / "regression")
+    parser.add_argument("--with-auxdata", action="store_true", help="加跑已构建的 C++ 只读探针")
+    parser.add_argument("--auxdata-mission", type=Path, help="C++ 探针使用的 SDK Release 宿主")
+    parser.add_argument("--auxdata-plugin", type=Path, help="指定已构建的 C++ 只读探针 DLL")
     args = parser.parse_args()
 
     destination = args.out_dir.resolve()
@@ -164,14 +181,39 @@ def main() -> int:
         results[check], reports[check] = run_check(check, module, [*common, *options], root, directory)
 
     comparisons = compare_reports(results, reports)
-    passed = all(result["passed"] for result in results.values()) and all(
+    script_passed = all(result["passed"] for result in results.values()) and all(
         status == "PASS" for status in comparisons.values()
     )
-    result = {"profile": args.profile, "passed": passed, "checks": results, "cross_checks": comparisons}
+    auxdata: dict[str, Any] = {"status": "SKIPPED"}
+    if args.with_auxdata or args.auxdata_mission is not None or args.auxdata_plugin is not None:
+        aux_options = ["--out-dir", str(directory / "auxdata-runs")]
+        if args.auxdata_mission is not None:
+            aux_options.extend(["--mission", str(args.auxdata_mission.resolve())])
+        if args.auxdata_plugin is not None:
+            aux_options.extend(["--plugin", str(args.auxdata_plugin.resolve())])
+        auxdata_result, auxdata_report = run_check(
+            "auxdata", "tools.v3_m0a_auxdata_probe", aux_options, root, directory
+        )
+        auxdata = {
+            "status": "PASS" if auxdata_result["passed"] else "FAIL",
+            **auxdata_result,
+        }
+        if auxdata_report.get("setup_error"):
+            auxdata["setup_error"] = auxdata_report["setup_error"]
+
+    passed = script_passed and auxdata["status"] != "FAIL"
+    result = {
+        "profile": args.profile,
+        "passed": passed,
+        "checks": results,
+        "cross_checks": comparisons,
+        "auxdata_probe": auxdata,
+    }
     summary_path = directory / "summary.json"
     summary_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     for name, status in comparisons.items():
         print(f"{name}: {status}")
+    print(f"auxdata_probe: {auxdata['status']}")
     print(f"summary={summary_path}")
     return 0 if passed else 2
 

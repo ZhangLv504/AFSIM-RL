@@ -87,12 +87,25 @@ def main() -> int:
         default=workspace / "auxdata-probe-build" / "Release" / PLUGIN,
     )
     parser.add_argument("--out-dir", type=Path, default=workspace / "auxdata-probe-runs")
+    parser.add_argument("--out", type=Path, help="write the summary to this JSON path")
     args = parser.parse_args()
     mission, plugin = args.mission.resolve(), args.plugin.resolve()
+    summary_path = args.out.resolve() if args.out is not None else None
+    if summary_path is not None:
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+
+    setup_error = None
     if not mission.is_file():
-        parser.error(f"mission executable not found: {mission}")
-    if not plugin.is_file() or plugin.name != PLUGIN:
-        parser.error(f"expected a built {PLUGIN}: {plugin}")
+        setup_error = f"mission executable not found: {mission}"
+    elif not plugin.is_file() or plugin.name != PLUGIN:
+        setup_error = f"expected a built {PLUGIN}: {plugin}"
+    if setup_error is not None:
+        if summary_path is not None:
+            summary_path.write_text(
+                json.dumps({"passed": False, "setup_error": setup_error}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        parser.error(setup_error)
 
     output = args.out_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -109,7 +122,7 @@ def main() -> int:
         print(f"{case}: {'PASS' if result['passed'] else 'FAIL'} {result['checks']}")
     passed = all(result["passed"] for result in results.values())
     report = {"passed": passed, "mission": str(mission), "plugin": str(plugin), "cases": results}
-    summary = run_dir / "summary.json"
+    summary = summary_path or run_dir / "summary.json"
     summary.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"summary={summary}")
     return 0 if passed else 2
