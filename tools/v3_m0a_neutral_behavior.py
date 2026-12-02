@@ -296,25 +296,47 @@ def main() -> int:
     stdout_log.write_text(stdout, encoding="utf-8")
     stderr_log.write_text(stderr, encoding="utf-8")
     records = parse_records(stdout, "M0A_BEHAVIOR|")
-    checks = {"process_ok": code == 0 and not stderr.strip()}
-    if args.turn_resume:
-        checks.update(check_turn_resume(records))
-    elif compare_early_resume:
-        base_records = [entry for entry in records if entry.get("case") in CASES and entry.get("t") in SAMPLE_TIMES]
-        checks.update(check_records(base_records))
-        if args.early_release:
-            checks.update(check_early_release(records))
+    process_ok = code == 0 and not stderr.strip()
+    checks = {"process_ok": process_ok}
+    if process_ok:
+        if args.turn_resume:
+            checks.update(check_turn_resume(records))
+        elif compare_early_resume:
+            base_records = [entry for entry in records if entry.get("case") in CASES and entry.get("t") in SAMPLE_TIMES]
+            checks.update(check_records(base_records))
+            if args.early_release:
+                checks.update(check_early_release(records))
+            else:
+                checks.update(check_cruise_resume(records))
         else:
-            checks.update(check_cruise_resume(records))
-    else:
-        checks.update(check_records(records))
+            checks.update(check_records(records))
     passed = all(checks.values())
-    report = {"passed": passed, "exit_code": code, "checks": checks, "records": records}
+    failure_stage = None
+    if not passed:
+        failure_stage = "checks" if process_ok else "process"
+    process_diagnostics = {
+        stream: content.strip()[-1000:]
+        for stream, content in (("stdout", stdout), ("stderr", stderr))
+        if not process_ok and content.strip()
+    }
+    report = {
+        "passed": passed,
+        "exit_code": code,
+        "failure_stage": failure_stage,
+        "process_diagnostics": process_diagnostics,
+        "checks": checks,
+        "records": records,
+        "stdout": str(stdout_log),
+        "stderr": str(stderr_log),
+    }
     summary = args.out.resolve() if args.out is not None else run_dir / "summary.json"
     if args.out is not None:
         summary.parent.mkdir(parents=True, exist_ok=True)
-        report.update(stdout=str(stdout_log), stderr=str(stderr_log))
     summary.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    if failure_stage is not None:
+        print(f"failure_stage={failure_stage} exit_code={code}")
+    for stream, excerpt in process_diagnostics.items():
+        print(f"{stream}: {excerpt}")
     print(checks)
     print(f"summary={summary}")
     return 0 if passed else 2
