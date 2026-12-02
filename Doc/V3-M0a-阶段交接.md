@@ -117,7 +117,7 @@ $probeDll = Join-Path $buildDir "Release/wsf_m0a_auxdata_probe.dll"
 .\tools\run_v3_m0a_isolated_auxdata.ps1 -Revision 329d346
 ```
 
-默认导出 `HEAD`。基础快照包含 11 个文件，含无武装行为探针的修订还会导出对应工具和场景，共 13 个文件。用 `-Revision` 指定其他提交，或用 `-AfsimRoot`、`-PythonExe`、`-ReportRoot` 指定本地路径。每次运行创建新的证据目录，`isolation-summary.json` 记录源提交、构建产物路径、各阶段日志和回归摘要。失败时退出码为 2，并在 `failed_step` 记录发生问题的阶段。
+默认导出 `HEAD`。基础快照包含 11 个文件，额外的无武装行为工具和场景按指定修订所含文件导出，当前完整快照共 15 个文件。用 `-Revision` 指定其他提交，或用 `-AfsimRoot`、`-PythonExe`、`-ReportRoot` 指定本地路径。每次运行创建新的证据目录，`isolation-summary.json` 记录源提交、构建产物路径、各阶段日志和回归摘要。失败时退出码为 2，并在 `failed_step` 记录发生问题的阶段。
 
 命令已从提交 `df56de6` 完成独立构建，快速回归的 23 次仿真全通过。缺少 SDK 及旧提交缺少所需源码的工况分别定位到 `dependencies` 和 `snapshot`。通过验收的运行摘要位于 `workspace/v3_m0a/isolated-regression/one-shot-037e4ba7/isolation-summary.json`。本机的 Windows PowerShell 执行策略禁止运行脚本，以上验收使用 PowerShell 7。
 
@@ -330,17 +330,21 @@ cmake --build workspace/v3_m0a/auxdata-probe-build --config Release
 
 ### 快速回归中的行为检查
 
-现有回归增加 `behavior` 检查，一次验证继续行驶、定点停留和到期自动恢复。快速模式执行 22 次引擎运行，加跑 C++ 读取探针时为 24 次。完整模式也包含这项检查，共 298 次引擎运行。
+无武装行为检查包含 `behavior` 的继续行驶、定点停留和到期自动恢复，`cruise_resume` 的直线恢复，以及 `turn_resume` 的转弯航点附近恢复。快速模式执行 24 次引擎运行，加跑 C++ 读取探针时为 26 次。完整模式也执行这三项检查，共 300 次引擎运行。
 
 ```powershell
 .\.venv\Scripts\python.exe -m tools.v3_m0a_mobility_regression --profile quick
 ```
 
-回归目录中的 `summary.json` 记录 `checks.behavior` 的状态、故障字段和报告路径。`behavior.json` 保留逐项检查、采样记录和引擎日志路径。快速、含 C++ 读取探针的快速及完整模式均通过，摘要分别位于 `workspace/v3_m0a/regression/` 下的 `quick-oleaq16_`、`quick-onyjnzvu` 和 `full-zv5k8n36`。
+回归目录中的 `summary.json` 分别记录三项检查的状态、故障字段和报告路径。`behavior.json`、`cruise_resume.json`、`turn_resume.json` 各自保留采样记录和引擎日志路径。直接解除导致的位置跳变仍可通过独立命令 `--early-release` 复现。
+
+当前快速、含 C++ 读取探针的快速及完整模式均通过。摘要分别位于 `workspace/v3_m0a/regression/` 下的 `quick-ebu148s5`、`quick-kwz9tpv5` 和 `full-erej177p`。直线与转弯恢复的采样记录均与各自的独立实测一致。
+
+在临时副本中让直线恢复改为直接解除，并移除转弯恢复组的航点记录脚本。回归以退出码 2 分别定位到 `cruise_resume` 的 `$.checks.early_release_starts_from_hold_point` 和 `turn_resume` 的 `$.checks.turn_waypoint_reached_after_hold`，两份引擎日志均保留。摘要位于 `workspace/v3_m0a/regression/resume-failures-t3x_pnfd/quick-n7fg348d/summary.json`。
 
 在临时副本中将恢复时间推迟至第 31 秒。回归以退出码 2 报告 `$.checks.resume_restores_cruise_speed`，同时保留原始引擎日志。该次摘要位于 `workspace/v3_m0a/regression/behavior-failure-xmeq6lxh/quick-2w9ou22_/summary.json`。
 
-独立构建脚本以 `-Revision 329d346` 复验旧快照，仍导出 11 个文件，原有 23 次引擎运行全通过。摘要位于 `workspace/v3_m0a/isolated-regression/one-shot-ae2bb798/isolation-summary.json`。
+独立构建脚本复验两个旧快照。`329d346` 导出 11 个文件，原有 23 次引擎运行通过。`004841f` 导出 13 个文件，原有 24 次引擎运行通过。摘要分别位于 `workspace/v3_m0a/isolated-regression/` 下的 `one-shot-75f3acc9` 和 `one-shot-21570ee5`。
 
 ## M0a 出口条件核对
 

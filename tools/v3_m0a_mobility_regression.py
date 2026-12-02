@@ -34,7 +34,7 @@ def locate_failure(check: str, report: dict[str, Any]) -> str | None:
                 return f"$.checks.{name}"
         if not report["records"]:
             return "$.records"
-    elif check == "behavior":
+    elif check in ("behavior", "cruise_resume", "turn_resume"):
         if not report["checks"]:
             return "$.checks"
         for name, passed in report["checks"].items():
@@ -185,6 +185,14 @@ def main() -> int:
              "--episodes", "24" if full else "4", "--rounds", "3" if full else "1"],
         ),
         ("behavior", "tools.v3_m0a_neutral_behavior", ["--out-dir", str(directory / "behavior-runs")]),
+        (
+            "cruise_resume", "tools.v3_m0a_neutral_behavior",
+            ["--cruise-resume", "--out-dir", str(directory / "cruise-resume-runs")],
+        ),
+        (
+            "turn_resume", "tools.v3_m0a_neutral_behavior",
+            ["--turn-resume", "--out-dir", str(directory / "turn-resume-runs")],
+        ),
     )
     results = {}
     reports = {}

@@ -35,7 +35,9 @@ $sourceFiles = @(
 )
 $behaviorFiles = @(
     'tools/v3_m0a_neutral_behavior.py',
-    'scenarios/joint_air_ground/m0a_neutral_continue_hold.txt'
+    'scenarios/joint_air_ground/m0a_neutral_continue_hold.txt',
+    'scenarios/joint_air_ground/m0a_neutral_early_release.txt',
+    'scenarios/joint_air_ground/m0a_neutral_turn_resume.txt'
 )
 $nonce = [guid]::NewGuid().ToString('N').Substring(0, 8)
 $runFolder = (New-Item -ItemType Directory -Path (Join-Path $ReportRoot "one-shot-$nonce")).FullName
@@ -73,10 +75,8 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw 'Cannot inspect the behavior probe files at the requested commit.'
     }
-    if ($committedBehaviorFiles.Count -gt 0) {
-        $sourceFiles += $behaviorFiles
-        $results.source_files = $sourceFiles
-    }
+    $sourceFiles += $committedBehaviorFiles
+    $results.source_files = $sourceFiles
     $tempRoot = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) "m0ac-$nonce"))
     if ($tempRoot.StartsWith($projectRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
         throw 'The snapshot requires a temporary directory outside the development checkout.'
