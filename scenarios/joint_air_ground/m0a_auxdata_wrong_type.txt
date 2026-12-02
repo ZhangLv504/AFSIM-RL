@@ -1,0 +1,13 @@
+# Passive, unarmed platform publishing a string in place of the diagnostic integer.
+end_time 3 sec
+multi_threading false
+random_seed 1
+
+platform M0A_AUX_PROBE WSF_PLATFORM
+   position 0n 0e
+
+   execute at_time 1 sec absolute
+      PLATFORM.SetAuxData("m0a_diagnostic_sequence", "1");
+      writeln("M0A_AUX_WRITE|platform=", PLATFORM.Name(), "|t=", TIME_NOW, "|status=string");
+   end_execute
+end_platform

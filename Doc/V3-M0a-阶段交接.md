@@ -49,7 +49,7 @@
 
 ## 无武装只读回执接口核查
 
-本机 AFSIM 2.9 源码显示，平台脚本可通过 `SetAuxData` 写入整数诊断标记，C++ 可在同一平台上通过 `GetAuxDataConst()` 读取。后者返回只读引用且不触发辅助数据访问通知。接口已做源码核查，跨边界读值仍待运行实测。[平台脚本绑定](../afsim2.9en/swdev/src/core/wsf/source/script/WsfScriptPlatformClass.cpp) · [脚本的写入实现](../afsim2.9en/swdev/src/core/wsf/source/script/WsfScriptAuxDataUtil.hpp) · [C++ 的只读实现](../afsim2.9en/swdev/src/core/wsf/source/WsfAuxDataEnabled.cpp)
+本机 AFSIM 2.9 源码显示，平台脚本可通过 `SetAuxData` 写入整数诊断标记，C++ 可在同一平台上通过 `GetAuxDataConst()` 读取。后者返回只读引用且不触发辅助数据访问通知。[平台脚本绑定](../afsim2.9en/swdev/src/core/wsf/source/script/WsfScriptPlatformClass.cpp) · [脚本的写入实现](../afsim2.9en/swdev/src/core/wsf/source/script/WsfScriptAuxDataUtil.hpp) · [C++ 的只读实现](../afsim2.9en/swdev/src/core/wsf/source/WsfAuxDataEnabled.cpp)
 
 写入实现先取得可写容器，再赋值。容器访问通知发生在赋值之前，因此以计划采样时实际读到的值作为通过证据。先检查属性是否存在，再按整数类型读取，分别报告属性缺失与类型不符。底层按实际类型匹配，字符串 `"1"` 不会当作整数 `1` 读出。[容器的属性检查](../afsim2.9en/swdev/src/tools/util/source/UtAttributeContainer.hpp) · [按类型读取的实现](../afsim2.9en/swdev/src/tools/util/source/UtAttributeBase.hpp)
 
@@ -63,12 +63,25 @@
 | 属性缺失 | 记录缺失状态，本次采样没有有效整数序号。 |
 | 类型不符 | 独立工况从一开始发布字符串标记。C++ 记录类型不符，本次采样没有有效整数序号。 |
 
-建议核对脚本发布日志与 C++ 读取日志是否能按平台和序号对应。验收记录对应脚本发布到 C++ 只读采样这一方向。C++ 向脚本下发指令的交接另列为待验证项。
+### 只读探针实测
+
+在两个单平台无武装场景中运行独立诊断插件。正常场景在仿真时刻 1 和 2 秒写入整数，C++ 在 1.5 和 2.5 秒依序读到 1 和 2。两个场景在 0.5 秒均记录 `missing`。字符串场景在 1.5 和 2.5 秒均记录 `wrong_type`，没有整数序号。两次复跑的脚本发布记录和 C++ 采样记录完全一致。
+
+在项目根目录配置并构建与本机 AFSIM 2.9 Release x64 SDK 匹配的独立探针，再运行校验。构建读取 SDK 的异常处理选项，当前引擎要求 `release-hwe`。
+
+```powershell
+cmake -S cpp_plugin/auxdata_probe -B workspace/v3_m0a/auxdata-probe-build -G "Visual Studio 16 2019" -A x64
+cmake --build workspace/v3_m0a/auxdata-probe-build --config Release
+.\.venv\Scripts\python.exe -m tools.v3_m0a_auxdata_probe
+```
+
+校验命令默认使用 SDK 构建目录下的 Release `mission.exe`，在独立目录加载诊断插件。日志和 `summary.json` 写入 `workspace/v3_m0a/auxdata-probe-runs/`。本次复跑记录位于 `auxdata-46gjqc_g` 和 `auxdata-0ov2e_ik`。原有无武装快速回归及 50 项项目单测均通过。
+
+验收覆盖脚本发布到 C++ 只读采样这一方向。插件向脚本下发指令的交接待验证。
 
 ## 待验证项
 
 | 项目 | 当前证据边界 |
 |---|---|
 | C++ 插件与脚本指令交接 | Spike 1 已观察两个脚本来源之间的路线覆盖。插件到脚本的交接缺少运行证据。 |
-| 无武装只读回执实测 | 已核查辅助数据的发布与只读接口。下一步验证正常发布、属性缺失和类型不符三种工况的日志。 |
 | 其余 M0a 出口条件 | 当前性能结论来自固定路线载具。其余前置检查仍待专项验收。 |
