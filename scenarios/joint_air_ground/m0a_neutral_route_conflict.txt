@@ -1,4 +1,4 @@
-# Two passive ground vehicles run the same scripted route-conflict experiment.
+# Unarmed ground vehicles exercise route replacement, protection, and rejection.
 end_time 26 sec
 multi_threading false
 random_seed 1
@@ -8,6 +8,9 @@ platform_type M0A_TEST_VEHICLE WSF_PLATFORM
       update_interval 0.1 sec
       maximum_speed 30 m/s
    end_mover
+   aux_data
+      bool m0a_fixture_detour_active = false
+   end_aux_data
 end_platform_type
 
 platform UNGUARDED M0A_TEST_VEHICLE
@@ -26,14 +29,21 @@ platform GUARDED M0A_TEST_VEHICLE
    end_route
 end_platform
 
+platform REJECTED M0A_TEST_VEHICLE
+   route
+      position 39.000000n 106.800000w speed 20 m/s
+      position 39.010000n 106.800000w speed 20 m/s
+      position 39.020000n 106.800000w speed 20 m/s
+   end_route
+end_platform
+
 script void LogDecision(WsfPlatform vehicle, string sourceName, string status)
    writeln("M0A_CONFLICT|event=decision|case=", vehicle.Name(), "|t=", TIME_NOW,
            "|source=", sourceName, "|status=", status);
 end_script
 
-script void RequestDetour(string vehicleName, double targetLongitude)
-   WsfPlatform vehicle = WsfSimulation.FindPlatform(vehicleName);
-   if (vehicle.GoToLocation(39.005, targetLongitude))
+script void RecordDetourResult(WsfPlatform vehicle, bool accepted)
+   if (accepted)
    {
       vehicle.SetAuxData("m0a_fixture_detour_active", true);
       LogDecision(vehicle, "detour_fixture", "accepted");
@@ -42,6 +52,11 @@ script void RequestDetour(string vehicleName, double targetLongitude)
    {
       LogDecision(vehicle, "detour_fixture", "native_rejected");
    }
+end_script
+
+script void RequestDetour(string vehicleName, double targetLongitude)
+   WsfPlatform vehicle = WsfSimulation.FindPlatform(vehicleName);
+   RecordDetourResult(vehicle, vehicle.GoToLocation(39.005, targetLongitude));
 end_script
 
 script void ReassertRoute(string vehicleName, bool respectWindow)
@@ -65,27 +80,38 @@ script void SampleRoute(string vehicleName, double initialLongitude)
    WsfRoute route = vehicle.Mover().Route();
    writeln("M0A_CONFLICT|event=sample|case=", vehicleName, "|t=", TIME_NOW,
            "|route_size=", route.Size(), "|extrapolating=", vehicle.Mover().IsExtrapolating(),
+           "|detour_active=", vehicle.AuxDataBool("m0a_fixture_detour_active"),
+           "|north_deg=", vehicle.Latitude() - 39.0,
            "|east_deg=", vehicle.Longitude() - initialLongitude, "|heading=", vehicle.Heading());
 end_script
+
+execute at_time 9 sec absolute
+   SampleRoute("REJECTED", -106.8);
+end_execute
 
 execute at_time 10 sec absolute
    RequestDetour("UNGUARDED", -106.97);
    RequestDetour("GUARDED", -106.87);
+   WsfPlatform vehicle = WsfSimulation.FindPlatform("REJECTED");
+   RecordDetourResult(vehicle, vehicle.FollowRoute("M0A_FIXTURE_MISSING_ROUTE"));
 end_execute
 
 execute at_time 11 sec absolute
    SampleRoute("UNGUARDED", -107.0);
    SampleRoute("GUARDED", -106.9);
+   SampleRoute("REJECTED", -106.8);
 end_execute
 
 execute at_time 12 sec absolute
    ReassertRoute("UNGUARDED", false);
    ReassertRoute("GUARDED", true);
+   ReassertRoute("REJECTED", true);
 end_execute
 
 execute at_time 18 sec absolute
    SampleRoute("UNGUARDED", -107.0);
    SampleRoute("GUARDED", -106.9);
+   SampleRoute("REJECTED", -106.8);
 end_execute
 
 execute at_time 20 sec absolute
