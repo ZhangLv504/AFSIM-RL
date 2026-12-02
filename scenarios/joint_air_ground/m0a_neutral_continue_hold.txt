@@ -1,0 +1,60 @@
+# Observe two basic movement behaviors in an unarmed, isolated fixture.
+end_time 26 sec
+multi_threading false
+random_seed 1
+
+platform_type M0A_BEHAVIOR_VEHICLE WSF_PLATFORM
+   mover WSF_GROUND_MOVER
+      update_interval 0.1 sec
+      maximum_speed 30 m/s
+   end_mover
+end_platform_type
+
+platform CONTINUE M0A_BEHAVIOR_VEHICLE
+   route
+      position 39.000000n 1.000000e speed 20 m/s
+      position 39.010000n 1.000000e speed 20 m/s
+   end_route
+end_platform
+
+platform HOLD M0A_BEHAVIOR_VEHICLE
+   route
+      position 39.000000n 1.000000e speed 20 m/s
+      position 39.010000n 1.000000e speed 20 m/s
+   end_route
+end_platform
+
+script void SampleBehavior(string vehicleName)
+   WsfPlatform vehicle = WsfSimulation.FindPlatform(vehicleName);
+   double speed = vehicle.Speed();
+   WsfRoute route = vehicle.Mover().Route();
+   writeln("M0A_BEHAVIOR|event=sample|case=", vehicleName, "|t=", TIME_NOW,
+           "|speed_mps=", speed, "|north_deg=", vehicle.Latitude() - 39.0,
+           "|east_deg=", vehicle.Longitude() - 1.0, "|route_size=", route.Size(),
+           "|extrapolating=", vehicle.Mover().IsExtrapolating());
+end_script
+
+script void SampleBothBehaviors()
+   SampleBehavior("CONTINUE");
+   SampleBehavior("HOLD");
+end_script
+
+execute at_time 10 sec absolute
+   SampleBothBehaviors();
+   writeln("M0A_BEHAVIOR|event=choice|case=CONTINUE|t=", TIME_NOW, "|behavior=continue");
+   WsfPlatform vehicle = WsfSimulation.FindPlatform("HOLD");
+   vehicle.Pause(30.0);
+   writeln("M0A_BEHAVIOR|event=choice|case=HOLD|t=", TIME_NOW, "|behavior=hold");
+end_execute
+
+execute at_time 11 sec absolute
+   SampleBothBehaviors();
+end_execute
+
+execute at_time 18 sec absolute
+   SampleBothBehaviors();
+end_execute
+
+execute at_time 24 sec absolute
+   SampleBothBehaviors();
+end_execute
