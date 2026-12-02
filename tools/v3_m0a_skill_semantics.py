@@ -151,6 +151,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mission", type=Path, default=root / "afsim2.9en" / "bin" / "mission.exe")
     parser.add_argument("--scenario", type=Path, default=root / "scenarios" / "joint_air_ground" / "m0a_skill_semantics.txt")
+    parser.add_argument(
+        "--dted-dir",
+        type=Path,
+        default=root / "afsim2.9en" / "demos" / "coverage_demos" / "dted",
+        help="DTED root containing w107/n39.dt2",
+    )
     parser.add_argument("--flat", action="store_true", help="disable DTED and run the flat control")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--out-dir", type=Path, default=root / "workspace" / "v3_m0a" / "skill-semantics")
@@ -159,7 +165,7 @@ def main() -> int:
 
     mission = args.mission.resolve()
     scenario_path = args.scenario.resolve()
-    dted_dir = None if args.flat else root / "afsim2.9en" / "demos" / "coverage_demos" / "dted"
+    dted_dir = None if args.flat else args.dted_dir.resolve()
     setup_error = None
     if not mission.is_file():
         setup_error = f"mission executable not found: {mission}"

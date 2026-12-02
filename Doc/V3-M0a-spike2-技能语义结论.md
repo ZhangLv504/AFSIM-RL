@@ -27,6 +27,8 @@ DTED 组两个地形采样点分别为 `2766 m` 和 `3126 m`；平地组同点�
 .\.venv\Scripts\python.exe -m tools.v3_m0a_skill_semantics --flat --repeat 10
 ```
 
+场景、引擎或地形位于其他目录时，可分别使用 `--scenario`、`--mission` 和 `--dted-dir` 指定绝对路径。
+
 DTED 与平地各运行 10 次，共 20 次 AFSIM 2.9 仿真。每组的结构化记录和顺序在 10 次中完全一致，全部检查通过。摘要分别位于：
 
 - `workspace/v3_m0a/skill-semantics/dted-g0ua6u2e/summary.json`
