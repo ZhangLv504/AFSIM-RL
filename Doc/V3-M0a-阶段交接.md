@@ -108,6 +108,19 @@ $probeDll = Join-Path $buildDir "Release/wsf_m0a_auxdata_probe.dll"
 
 构建日志及本机验收报告位于 `workspace/v3_m0a/isolated-regression/329d346-auxdata-3f5e9dc6/`，其中 `quick-iignzm2p/summary.json` 为运行摘要。
 
+### 一键执行独立构建与快速回归
+
+在项目根目录用 PowerShell 7 执行。命令预设使用本地 Python 和已构建的 AFSIM 2.9 SDK，需要 Git、CMake 和 Visual Studio 2019。
+
+```powershell
+.\tools\run_v3_m0a_isolated_auxdata.ps1
+.\tools\run_v3_m0a_isolated_auxdata.ps1 -Revision 329d346
+```
+
+默认导出 `HEAD` 中的 11 个文件。用 `-Revision` 指定其他提交，或用 `-AfsimRoot`、`-PythonExe`、`-ReportRoot` 指定本地路径。每次运行创建新的证据目录，`isolation-summary.json` 记录源提交、构建产物路径、各阶段日志和回归摘要。失败时退出码为 2，并在 `failed_step` 记录发生问题的阶段。
+
+命令已从提交 `df56de6` 完成独立构建，快速回归的 23 次仿真全通过。缺少 SDK 及旧提交缺少所需源码的工况分别定位到 `dependencies` 和 `snapshot`。通过验收的运行摘要位于 `workspace/v3_m0a/isolated-regression/one-shot-037e4ba7/isolation-summary.json`。本机的 Windows PowerShell 执行策略禁止运行脚本，以上验收使用 PowerShell 7。
+
 ## 待验证项
 
 | 项目 | 当前证据边界 |
