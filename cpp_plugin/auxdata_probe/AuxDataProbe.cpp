@@ -16,10 +16,11 @@ constexpr const char* kPlatform = "M0A_AUX_PROBE";
 constexpr const char* kMarker = "m0a_diagnostic_sequence";
 constexpr const char* kEchoPlatform = "M0A_AUX_ECHO_PROBE";
 constexpr const char* kEchoMarker = "m0a_diagnostic_echo_sequence";
+constexpr const char* kRoundtripPlatform = "M0A_AUX_ROUNDTRIP_PROBE";
 
-void Sample(const WsfSimulation& simulation)
+void Sample(const WsfSimulation& simulation, const char* platformName)
 {
-    const WsfPlatform* platform = simulation.GetPlatformByName(kPlatform);
+    const WsfPlatform* platform = simulation.GetPlatformByName(platformName);
     if (platform == nullptr)
     {
         return;
@@ -35,7 +36,7 @@ void Sample(const WsfSimulation& simulation)
         status = hasInteger ? "ok" : "wrong_type";
     }
 
-    std::cout << "M0A_AUX_READ|platform=" << kPlatform << "|t=" << simulation.GetSimTime()
+    std::cout << "M0A_AUX_READ|source=cpp|platform=" << platformName << "|t=" << simulation.GetSimTime()
               << "|status=" << status;
     if (hasInteger)
     {
@@ -44,16 +45,16 @@ void Sample(const WsfSimulation& simulation)
     std::cout << std::endl;
 }
 
-void PublishEchoMarker(WsfSimulation& simulation, int sequence)
+void PublishEchoMarker(WsfSimulation& simulation, const char* platformName, int sequence)
 {
-    WsfPlatform* platform = simulation.GetPlatformByName(kEchoPlatform);
+    WsfPlatform* platform = simulation.GetPlatformByName(platformName);
     if (platform == nullptr || simulation.GetPlatformCount() != 1)
     {
         return;
     }
 
     platform->GetAuxData().Assign(kEchoMarker, sequence);
-    std::cout << "M0A_AUX_WRITE|source=cpp|platform=" << kEchoPlatform << "|t=" << simulation.GetSimTime()
+    std::cout << "M0A_AUX_WRITE|source=cpp|platform=" << platformName << "|t=" << simulation.GetSimTime()
               << "|status=integer|seq=" << sequence << std::endl;
 }
 
@@ -62,19 +63,30 @@ class SimulationProbe final : public WsfSimulationExtension
     void Start() override
     {
         auto& simulation = GetSimulation();
-        if (simulation.GetPlatformByName(kPlatform) != nullptr)
+        const bool singlePlatform = simulation.GetPlatformCount() == 1;
+        const WsfPlatform* roundtripPlatform = simulation.GetPlatformByName(kRoundtripPlatform);
+        const bool roundtrip = singlePlatform && roundtripPlatform != nullptr && roundtripPlatform->GetMover() == nullptr;
+        const char* samplePlatform = roundtrip ? kRoundtripPlatform : kPlatform;
+        if (simulation.GetPlatformByName(samplePlatform) != nullptr)
         {
             // Sample at times distinct from the script's publications.
             for (double time : {0.5, 1.5, 2.5})
             {
-                simulation.AddEventT<WsfOneShotEvent>(time, [&simulation]() { Sample(simulation); });
+                simulation.AddEventT<WsfOneShotEvent>(time, [&simulation, samplePlatform]() {
+                    Sample(simulation, samplePlatform);
+                });
             }
         }
-        if (simulation.GetPlatformByName(kEchoPlatform) != nullptr && simulation.GetPlatformCount() == 1)
+        const char* echoPlatform = roundtrip ? kRoundtripPlatform : kEchoPlatform;
+        if (singlePlatform && simulation.GetPlatformByName(echoPlatform) != nullptr)
         {
             // This fixture receives only two fixed diagnostic values.
-            simulation.AddEventT<WsfOneShotEvent>(1.0, [&simulation]() { PublishEchoMarker(simulation, 1); });
-            simulation.AddEventT<WsfOneShotEvent>(2.0, [&simulation]() { PublishEchoMarker(simulation, 2); });
+            simulation.AddEventT<WsfOneShotEvent>(1.0, [&simulation, echoPlatform]() {
+                PublishEchoMarker(simulation, echoPlatform, 1);
+            });
+            simulation.AddEventT<WsfOneShotEvent>(2.0, [&simulation, echoPlatform]() {
+                PublishEchoMarker(simulation, echoPlatform, 2);
+            });
         }
     }
 };

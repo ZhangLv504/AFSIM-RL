@@ -1,0 +1,41 @@
+# One passive platform exchanges fixed diagnostic integers with the probe.
+end_time 3 sec
+multi_threading false
+random_seed 1
+
+platform M0A_AUX_ROUNDTRIP_PROBE WSF_PLATFORM
+   position 0n 0e
+
+   script int ReadDiagnosticMarker()
+      if (PLATFORM.AuxDataExists("m0a_diagnostic_echo_sequence"))
+      {
+         int sequence = PLATFORM.AuxDataInt("m0a_diagnostic_echo_sequence");
+         writeln("M0A_AUX_READ|source=script|platform=", PLATFORM.Name(), "|t=", TIME_NOW,
+                 "|status=ok|seq=", sequence);
+         return sequence;
+      }
+      writeln("M0A_AUX_READ|source=script|platform=", PLATFORM.Name(), "|t=", TIME_NOW, "|status=missing");
+      return -1;
+   end_script
+
+   script void RespondToDiagnosticMarker(int expected, int reply)
+      if (ReadDiagnosticMarker() == expected)
+      {
+         PLATFORM.SetAuxData("m0a_diagnostic_sequence", reply);
+         writeln("M0A_AUX_WRITE|source=script|platform=", PLATFORM.Name(), "|t=", TIME_NOW,
+                 "|status=integer|seq=", reply);
+      }
+   end_script
+
+   execute at_time 0.25 sec absolute
+      ReadDiagnosticMarker();
+   end_execute
+
+   execute at_time 1.25 sec absolute
+      RespondToDiagnosticMarker(1, 11);
+   end_execute
+
+   execute at_time 2.25 sec absolute
+      RespondToDiagnosticMarker(2, 12);
+   end_execute
+end_platform

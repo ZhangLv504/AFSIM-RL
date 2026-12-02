@@ -15,6 +15,7 @@ from tools.v3_m0a_spike1 import parse_records
 
 PLATFORM = "M0A_AUX_PROBE"
 ECHO_PLATFORM = "M0A_AUX_ECHO_PROBE"
+ROUNDTRIP_PLATFORM = "M0A_AUX_ROUNDTRIP_PROBE"
 PLUGIN = "wsf_m0a_auxdata_probe.dll"
 READ_ONLY_CASES = ("normal", "wrong_type")
 CASES = {
@@ -30,7 +31,48 @@ CASES = {
         "writes": [(1, "integer", 1), (2, "integer", 2)],
         "reads": [(0.5, "missing", None), (1.5, "ok", 1), (2.5, "ok", 2)],
     },
+    "roundtrip": {
+        "writes": [
+            (1, "integer", 1),
+            (1.25, "integer", 11),
+            (2, "integer", 2),
+            (2.25, "integer", 12),
+        ],
+        "reads": [
+            (0.25, "missing", None),
+            (0.5, "missing", None),
+            (1.25, "ok", 1),
+            (1.5, "ok", 11),
+            (2.25, "ok", 2),
+            (2.5, "ok", 12),
+        ],
+    },
 }
+
+
+def expected_records(case: str, stream: str) -> list[dict]:
+    if case == "roundtrip":
+        sources = {
+            "writes": ("cpp", "script", "cpp", "script"),
+            "reads": ("script", "cpp", "script", "cpp", "script", "cpp"),
+        }[stream]
+        platform = ROUNDTRIP_PLATFORM
+    elif case == "echo":
+        sources = ("cpp", "cpp") if stream == "writes" else ("script", "script", "script")
+        platform = ECHO_PLATFORM
+    else:
+        sources = ("cpp", "cpp", "cpp") if stream == "reads" else ()
+        platform = PLATFORM
+
+    expected = []
+    for index, (time, status, sequence) in enumerate(CASES[case][stream]):
+        record = {"t": time, "platform": platform, "status": status}
+        if sources:
+            record["source"] = sources[index]
+        if sequence is not None:
+            record["seq"] = sequence
+        expected.append(record)
+    return expected
 
 
 def run_case(mission: Path, scenario: Path, run_dir: Path, plugin_dir: Path, case: str) -> dict:
@@ -58,17 +100,8 @@ def run_case(mission: Path, scenario: Path, run_dir: Path, plugin_dir: Path, cas
         "reads": parse_records(stdout, "M0A_AUX_READ|"),
     }
     checks = {"process_ok": exit_code == 0 and not stderr.strip()}
-    platform = ECHO_PLATFORM if case == "echo" else PLATFORM
     for stream in records:
-        expected_records = []
-        for time, status, sequence in CASES[case][stream]:
-            record = {"t": time, "platform": platform, "status": status}
-            if case == "echo":
-                record["source"] = "cpp" if stream == "writes" else "script"
-            if sequence is not None:
-                record["seq"] = sequence
-            expected_records.append(record)
-        checks[f"{stream}_match"] = records[stream] == expected_records
+        checks[f"{stream}_match"] = records[stream] == expected_records(case, stream)
 
     return {
         "passed": all(checks.values()),
@@ -97,7 +130,13 @@ def main() -> int:
     )
     parser.add_argument("--out-dir", type=Path, default=workspace / "auxdata-probe-runs")
     parser.add_argument("--out", type=Path, help="write the summary to this JSON path")
-    parser.add_argument("--echo", action="store_true", help="run only the fixed C++-to-script diagnostic echo")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--echo", action="store_true", help="run only the fixed C++-to-script diagnostic echo")
+    mode.add_argument(
+        "--roundtrip",
+        action="store_true",
+        help="run only the same-platform C++/script request-response exchange",
+    )
     args = parser.parse_args()
     mission, plugin = args.mission.resolve(), args.plugin.resolve()
     summary_path = args.out.resolve() if args.out is not None else None
@@ -125,7 +164,10 @@ def main() -> int:
     shutil.copy2(plugin, plugin_dir / PLUGIN)
     scenarios = root / "scenarios" / "joint_air_ground"
     results = {}
-    for case in ("echo",) if args.echo else READ_ONLY_CASES:
+    selected_cases = (
+        ("echo",) if args.echo else (("roundtrip",) if args.roundtrip else READ_ONLY_CASES)
+    )
+    for case in selected_cases:
         scenario = scenarios / f"m0a_auxdata_{case}.txt"
         result = run_case(mission, scenario, run_dir / case, plugin_dir, case)
         results[case] = result

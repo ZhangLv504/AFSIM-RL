@@ -3,6 +3,7 @@ from __future__ import annotations
 from tools.v3_m0a_mobility_parallel import summarize_batch
 from tools.v3_m0a_mobility_regression import locate_failure
 from tools.v3_m0a_mobility_scale import analyze_output
+from tools.v3_m0a_auxdata_probe import expected_records
 from tools.v3_m0a_spike1 import check_motion_behavior, parse_marker_line, summarize, summarize_repeats
 
 
@@ -176,3 +177,24 @@ def test_regression_distinguishes_auxdata_setup_and_case_failures() -> None:
     report = {"passed": False, "cases": {"normal": valid, "wrong_type": invalid}}
     assert locate_failure("auxdata", report) == "$.cases.wrong_type.checks.reads_match"
     assert locate_failure("auxdata", {"passed": True, "cases": {"normal": valid, "wrong_type": valid}}) is None
+
+
+def test_roundtrip_expected_records_preserve_direction_and_reply_order() -> None:
+    writes = expected_records("roundtrip", "writes")
+    reads = expected_records("roundtrip", "reads")
+
+    assert [record["source"] for record in writes] == ["cpp", "script", "cpp", "script"]
+    assert [record["seq"] for record in writes] == [1, 11, 2, 12]
+    assert [record["source"] for record in reads] == [
+        "script", "cpp", "script", "cpp", "script", "cpp"
+    ]
+    assert reads[-1] == {
+        "t": 2.5,
+        "platform": "M0A_AUX_ROUNDTRIP_PROBE",
+        "status": "ok",
+        "source": "cpp",
+        "seq": 12,
+    }
+    assert [record["source"] for record in expected_records("normal", "reads")] == [
+        "cpp", "cpp", "cpp"
+    ]
