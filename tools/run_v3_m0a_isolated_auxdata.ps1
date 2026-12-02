@@ -39,6 +39,9 @@ $behaviorFiles = @(
     'scenarios/joint_air_ground/m0a_neutral_early_release.txt',
     'scenarios/joint_air_ground/m0a_neutral_turn_resume.txt'
 )
+$motionContractFiles = @(
+    'scenarios/joint_air_ground/m0a_motion_contract.txt'
+)
 $nonce = [guid]::NewGuid().ToString('N').Substring(0, 8)
 $runFolder = (New-Item -ItemType Directory -Path (Join-Path $ReportRoot "one-shot-$nonce")).FullName
 $results = [ordered]@{
@@ -76,6 +79,11 @@ try {
         throw 'Cannot inspect the behavior probe files at the requested commit.'
     }
     $sourceFiles += $committedBehaviorFiles
+    $committedMotionContractFiles = @(& $gitExe -C $projectRoot ls-tree -r --name-only $sourceCommit -- @motionContractFiles)
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Cannot inspect the motion-contract probe files at the requested commit.'
+    }
+    $sourceFiles += $committedMotionContractFiles
     $results.source_files = $sourceFiles
     $tempRoot = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) "m0ac-$nonce"))
     if ($tempRoot.StartsWith($projectRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {

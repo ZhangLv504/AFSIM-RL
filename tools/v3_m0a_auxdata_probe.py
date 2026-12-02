@@ -16,8 +16,9 @@ from tools.v3_m0a_spike1 import parse_records
 PLATFORM = "M0A_AUX_PROBE"
 ECHO_PLATFORM = "M0A_AUX_ECHO_PROBE"
 ROUNDTRIP_PLATFORM = "M0A_AUX_ROUNDTRIP_PROBE"
+MOTION_PLATFORM = "M0A_MOTION_CONTRACT_PROBE"
 PLUGIN = "wsf_m0a_auxdata_probe.dll"
-READ_ONLY_CASES = ("normal", "wrong_type")
+DEFAULT_CASES = ("normal", "wrong_type", "motion_contract")
 CASES = {
     "normal": {
         "writes": [(1, "integer", 1), (2, "integer", 2)],
@@ -47,6 +48,67 @@ CASES = {
             (2.5, "ok", 12),
         ],
     },
+}
+
+MOTION_EXPECTED = {
+    "requests": [
+        {"source": "cpp", "platform": MOTION_PLATFORM, "t": 1, "seq": 1, "skill": 1, "owner": 1},
+        {"source": "cpp", "platform": MOTION_PLATFORM, "t": 2, "seq": 2, "skill": 2, "owner": 1},
+        {"source": "cpp", "platform": MOTION_PLATFORM, "t": 3, "seq": 1, "skill": 1, "owner": 1},
+        {"source": "cpp", "platform": MOTION_PLATFORM, "t": 4, "seq": 3, "skill": 99, "owner": 1},
+    ],
+    "acks": [
+        {
+            "source": source,
+            "platform": MOTION_PLATFORM,
+            "t": time,
+            "status": "ok",
+            "seq": sequence,
+            "result": result,
+            "reason": reason,
+            "state": 1,
+            "owner": 1,
+            "active_seq": active_sequence,
+        }
+        for source, time, sequence, result, reason, active_sequence in (
+            ("script", 1.25, 1, 1, 0, 1),
+            ("cpp", 1.5, 1, 1, 0, 1),
+            ("script", 2.25, 2, 2, 0, 2),
+            ("cpp", 2.5, 2, 2, 0, 2),
+            ("script", 3.25, 1, 3, 1, 2),
+            ("cpp", 3.5, 1, 3, 1, 2),
+            ("script", 4.25, 3, 3, 2, 2),
+            ("cpp", 4.5, 3, 3, 2, 2),
+        )
+    ],
+    "lifecycle": [
+        {
+            "source": "script",
+            "platform": MOTION_PLATFORM,
+            "t": 2.25,
+            "seq": 1,
+            "state": 4,
+            "reason": 4,
+            "replaced_by_seq": 2,
+        }
+    ],
+    "samples": [
+        {
+            "source": "script",
+            "platform": MOTION_PLATFORM,
+            "phase": phase,
+            "t": time,
+            "route_size": route_size,
+            "extrapolating": False,
+        }
+        for phase, time, route_size in (
+            ("initial", 0.5, 3),
+            ("diverted", 1.5, 1),
+            ("restored", 2.5, 3),
+            ("stale_rejected", 3.5, 3),
+            ("unknown_rejected", 4.5, 3),
+        )
+    ],
 }
 
 
@@ -95,20 +157,32 @@ def run_case(mission: Path, scenario: Path, run_dir: Path, plugin_dir: Path, cas
 
     (run_dir / "stdout.log").write_text(stdout, encoding="utf-8")
     (run_dir / "stderr.log").write_text(stderr, encoding="utf-8")
-    records = {
-        "writes": parse_records(stdout, "M0A_AUX_WRITE|"),
-        "reads": parse_records(stdout, "M0A_AUX_READ|"),
-    }
     checks = {"process_ok": exit_code == 0 and not stderr.strip()}
-    for stream in records:
-        checks[f"{stream}_match"] = records[stream] == expected_records(case, stream)
+    if case == "motion_contract":
+        records = {
+            "requests": parse_records(stdout, "M0A_MOTION_REQUEST|"),
+            "acks": parse_records(stdout, "M0A_MOTION_ACK|"),
+            "lifecycle": parse_records(stdout, "M0A_MOTION_LIFECYCLE|"),
+            "samples": parse_records(stdout, "M0A_MOTION_SAMPLE|"),
+        }
+        for stream, expected in MOTION_EXPECTED.items():
+            checks[f"{stream}_match"] = records[stream] == expected
+        expected = MOTION_EXPECTED
+    else:
+        records = {
+            "writes": parse_records(stdout, "M0A_AUX_WRITE|"),
+            "reads": parse_records(stdout, "M0A_AUX_READ|"),
+        }
+        for stream in records:
+            checks[f"{stream}_match"] = records[stream] == expected_records(case, stream)
+        expected = CASES[case]
 
     return {
         "passed": all(checks.values()),
         "exit_code": exit_code,
         "checks": checks,
         **records,
-        "expected": CASES[case],
+        "expected": expected,
         "stdout": str(run_dir / "stdout.log"),
         "stderr": str(run_dir / "stderr.log"),
     }
@@ -137,6 +211,11 @@ def main() -> int:
         action="store_true",
         help="run only the same-platform C++/script request-response exchange",
     )
+    mode.add_argument(
+        "--motion-contract",
+        action="store_true",
+        help="run only the managed-unit motion arbitration contract",
+    )
     args = parser.parse_args()
     mission, plugin = args.mission.resolve(), args.plugin.resolve()
     summary_path = args.out.resolve() if args.out is not None else None
@@ -164,11 +243,17 @@ def main() -> int:
     shutil.copy2(plugin, plugin_dir / PLUGIN)
     scenarios = root / "scenarios" / "joint_air_ground"
     results = {}
-    selected_cases = (
-        ("echo",) if args.echo else (("roundtrip",) if args.roundtrip else READ_ONLY_CASES)
-    )
+    if args.echo:
+        selected_cases = ("echo",)
+    elif args.roundtrip:
+        selected_cases = ("roundtrip",)
+    elif args.motion_contract:
+        selected_cases = ("motion_contract",)
+    else:
+        selected_cases = DEFAULT_CASES
     for case in selected_cases:
-        scenario = scenarios / f"m0a_auxdata_{case}.txt"
+        scenario_name = "m0a_motion_contract.txt" if case == "motion_contract" else f"m0a_auxdata_{case}.txt"
+        scenario = scenarios / scenario_name
         result = run_case(mission, scenario, run_dir / case, plugin_dir, case)
         results[case] = result
         print(f"{case}: {'PASS' if result['passed'] else 'FAIL'} {result['checks']}")

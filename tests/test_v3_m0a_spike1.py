@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from tools.v3_m0a_mobility_parallel import summarize_batch
 from tools.v3_m0a_mobility_regression import locate_failure
 from tools.v3_m0a_mobility_scale import analyze_output
-from tools.v3_m0a_auxdata_probe import expected_records
+from tools.v3_m0a_auxdata_probe import MOTION_EXPECTED, expected_records
 from tools.v3_m0a_spike1 import check_motion_behavior, parse_marker_line, summarize, summarize_repeats
 
 
@@ -174,9 +177,15 @@ def test_regression_distinguishes_auxdata_setup_and_case_failures() -> None:
     assert locate_failure("auxdata", {"passed": False, "setup_error": "missing DLL"}) == "$.setup_error"
     valid = {"passed": True, "checks": {"process_ok": True, "writes_match": True, "reads_match": True}}
     invalid = {"passed": False, "checks": {**valid["checks"], "reads_match": False}}
-    report = {"passed": False, "cases": {"normal": valid, "wrong_type": invalid}}
+    report = {
+        "passed": False,
+        "cases": {"normal": valid, "wrong_type": invalid, "motion_contract": valid},
+    }
     assert locate_failure("auxdata", report) == "$.cases.wrong_type.checks.reads_match"
-    assert locate_failure("auxdata", {"passed": True, "cases": {"normal": valid, "wrong_type": valid}}) is None
+    assert locate_failure(
+        "auxdata",
+        {"passed": True, "cases": {"normal": valid, "wrong_type": valid, "motion_contract": valid}},
+    ) is None
 
 
 def test_roundtrip_expected_records_preserve_direction_and_reply_order() -> None:
@@ -198,3 +207,33 @@ def test_roundtrip_expected_records_preserve_direction_and_reply_order() -> None
     assert [record["source"] for record in expected_records("normal", "reads")] == [
         "cpp", "cpp", "cpp"
     ]
+
+
+def test_motion_contract_rejects_without_replacing_active_command() -> None:
+    cpp_acks = [record for record in MOTION_EXPECTED["acks"] if record["source"] == "cpp"]
+
+    assert [(record["seq"], record["result"], record["reason"]) for record in cpp_acks] == [
+        (1, 1, 0),
+        (2, 2, 0),
+        (1, 3, 1),
+        (3, 3, 2),
+    ]
+    assert [record["active_seq"] for record in cpp_acks] == [1, 2, 2, 2]
+    assert [record["route_size"] for record in MOTION_EXPECTED["samples"]] == [3, 1, 3, 3, 3]
+
+
+def test_machine_readable_motion_contract_keeps_frozen_codes_unique() -> None:
+    root = Path(__file__).resolve().parents[1]
+    spec = json.loads((root / "protocol" / "m0a_motion_arbitration_spec.json").read_text(encoding="utf-8"))
+
+    assert spec["status"] == "frozen_for_m0b"
+    assert spec["sequence"]["rejected_request_consumes_sequence"] is True
+    assert spec["enums"]["receipt_result"] == {
+        "ACCEPTED": 1,
+        "INTERRUPTED_PREVIOUS": 2,
+        "REJECTED": 3,
+    }
+    assert spec["enums"]["reason"]["STALE_SEQUENCE"] == 1
+    assert spec["enums"]["reason"]["UNKNOWN_SKILL"] == 2
+    for values in spec["enums"].values():
+        assert len(values.values()) == len(set(values.values()))

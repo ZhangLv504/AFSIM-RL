@@ -1,0 +1,128 @@
+# One managed ground unit exercises the frozen M0a motion-command contract.
+end_time 5 sec
+multi_threading false
+random_seed 1
+
+platform_type M0A_MOTION_CONTRACT_UNIT WSF_PLATFORM
+   mover WSF_GROUND_MOVER
+      update_interval 0.1 sec
+      maximum_speed 30 m/s
+   end_mover
+end_platform_type
+
+platform M0A_MOTION_CONTRACT_PROBE M0A_MOTION_CONTRACT_UNIT
+   route
+      position 39.000000n 107.000000w speed 20 m/s
+      position 39.010000n 107.000000w speed 20 m/s
+      position 39.020000n 107.000000w speed 20 m/s
+   end_route
+
+   script void PublishAck(int sequence, int result, int reason, int state, int owner, int activeSequence)
+      PLATFORM.SetAuxData("m0a_motion_ack_result", result);
+      PLATFORM.SetAuxData("m0a_motion_ack_reason", reason);
+      PLATFORM.SetAuxData("m0a_motion_state", state);
+      PLATFORM.SetAuxData("m0a_motion_control_owner", owner);
+      PLATFORM.SetAuxData("m0a_motion_active_seq", activeSequence);
+      # The acknowledgement sequence is the commit marker and is written last.
+      PLATFORM.SetAuxData("m0a_motion_ack_seq", sequence);
+      writeln("M0A_MOTION_ACK|source=script|platform=", PLATFORM.Name(), "|t=", TIME_NOW,
+              "|status=ok|seq=", sequence, "|result=", result, "|reason=", reason,
+              "|state=", state, "|owner=", owner, "|active_seq=", activeSequence);
+   end_script
+
+   script void ProcessMotionRequest()
+      int sequence = PLATFORM.AuxDataInt("m0a_motion_request_seq");
+      int skill = PLATFORM.AuxDataInt("m0a_motion_skill");
+      int owner = PLATFORM.AuxDataInt("m0a_motion_request_owner");
+      int lastProcessed = 0;
+      int activeSequence = 0;
+      if (PLATFORM.AuxDataExists("m0a_motion_last_processed_seq"))
+      {
+         lastProcessed = PLATFORM.AuxDataInt("m0a_motion_last_processed_seq");
+      }
+      if (PLATFORM.AuxDataExists("m0a_motion_active_seq"))
+      {
+         activeSequence = PLATFORM.AuxDataInt("m0a_motion_active_seq");
+      }
+
+      # REJECTED / STALE_SEQUENCE. Rejection leaves motion and active state unchanged.
+      if (sequence <= lastProcessed)
+      {
+         PublishAck(sequence, 3, 1, 1, 1, activeSequence);
+         return;
+      }
+
+      # Every newly observed sequence is consumed, including an invalid request.
+      PLATFORM.SetAuxData("m0a_motion_last_processed_seq", sequence);
+      bool accepted = false;
+      int reason = 0;
+      if (skill == 1)
+      {
+         accepted = PLATFORM.GoToLocation(39.005, -106.980);
+      }
+      else if (skill == 2)
+      {
+         accepted = PLATFORM.ReturnToRoute();
+      }
+      else
+      {
+         reason = 2; # UNKNOWN_SKILL
+      }
+
+      if (!accepted)
+      {
+         if (reason == 0)
+         {
+            reason = 3; # EXECUTION_FAILED
+         }
+         PublishAck(sequence, 3, reason, 1, 1, activeSequence);
+         return;
+      }
+
+      int result = 1; # ACCEPTED
+      if (activeSequence > 0)
+      {
+         result = 2; # INTERRUPTED_PREVIOUS
+         writeln("M0A_MOTION_LIFECYCLE|source=script|platform=", PLATFORM.Name(),
+                 "|t=", TIME_NOW, "|seq=", activeSequence,
+                 "|state=4|reason=4|replaced_by_seq=", sequence);
+      }
+      PLATFORM.SetAuxData("m0a_motion_active_seq", sequence);
+      PublishAck(sequence, result, 0, 1, owner, sequence);
+   end_script
+
+   script void SampleMotion(string phase)
+      WsfRoute activeRoute = PLATFORM.Mover().Route();
+      writeln("M0A_MOTION_SAMPLE|source=script|platform=", PLATFORM.Name(), "|phase=", phase,
+              "|t=", TIME_NOW, "|route_size=", activeRoute.Size(),
+              "|extrapolating=", PLATFORM.Mover().IsExtrapolating());
+   end_script
+
+   execute at_time 0.5 sec absolute
+      SampleMotion("initial");
+   end_execute
+   execute at_time 1.25 sec absolute
+      ProcessMotionRequest();
+   end_execute
+   execute at_time 1.5 sec absolute
+      SampleMotion("diverted");
+   end_execute
+   execute at_time 2.25 sec absolute
+      ProcessMotionRequest();
+   end_execute
+   execute at_time 2.5 sec absolute
+      SampleMotion("restored");
+   end_execute
+   execute at_time 3.25 sec absolute
+      ProcessMotionRequest();
+   end_execute
+   execute at_time 3.5 sec absolute
+      SampleMotion("stale_rejected");
+   end_execute
+   execute at_time 4.25 sec absolute
+      ProcessMotionRequest();
+   end_execute
+   execute at_time 4.5 sec absolute
+      SampleMotion("unknown_rejected");
+   end_execute
+end_platform

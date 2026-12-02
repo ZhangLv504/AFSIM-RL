@@ -79,7 +79,7 @@ def locate_failure(check: str, report: dict[str, Any]) -> str | None:
     elif check == "auxdata":
         if report.get("setup_error"):
             return "$.setup_error"
-        if set(report["cases"]) != {"normal", "wrong_type"}:
+        if set(report["cases"]) != {"normal", "wrong_type", "motion_contract"}:
             return "$.cases"
         for case, result in report["cases"].items():
             location = f"$.cases.{case}"

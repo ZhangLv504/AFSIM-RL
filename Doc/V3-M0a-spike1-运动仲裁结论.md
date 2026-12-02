@@ -31,7 +31,7 @@
 
 场景为 [m0a_spike1_motion_arbitration.txt](../scenarios/joint_air_ground/m0a_spike1_motion_arbitration.txt)。报告默认写入 `workspace/v3_m0a/spike1_motion_arbitration.json`，可用 `--out` 指定另一份报告。
 
-两次同种子运行各输出 65 条结构化记录，其中 30 条为采样。记录内容和顺序完全一致，两次退出码均为 0，标准错误为空。仓库单元测试共 46 项通过。本次验证覆盖场景脚本调用，C++ 插件与脚本之间的指令交接仍待验证。
+两次同种子运行各输出 65 条结构化记录，其中 30 条为采样。记录内容和顺序完全一致，两次退出码均为 0，标准错误为空。该轮仓库单元测试共 46 项通过。后续已补齐 C++ 到脚本的业务指令交接、显式回执和拒绝不变式验收，见 [V3-M0a 运动仲裁接口规范](V3-M0a-运动仲裁接口规范.md)。
 
 ## 20 次重复运行基准
 
@@ -90,4 +90,4 @@
 
 每次运行在 `workspace/v3_m0a/regression/` 下生成独立目录，包含 `summary.json`、各检查的 JSON 报告和日志。检查失败时，汇总标出报告字段及可用的运行或批内编号，退出码为 2。跨报告检查在对应探针失败时标为 `SKIPPED`。
 
-无武装行为检查覆盖继续行驶、定点停留、到期恢复和两种固定路线的提前恢复。引擎日志路径分别随 `behavior.json`、`cruise_resume.json` 和 `turn_resume.json` 保存。C++ 插件与脚本之间的正式指令交接仍待验证。
+无武装行为检查覆盖继续行驶、定点停留、到期恢复和两种固定路线的提前恢复。引擎日志路径分别随 `behavior.json`、`cruise_resume.json` 和 `turn_resume.json` 保存。当前加跑 C++ 探针时还会执行冻结后的运动仲裁合约工况。

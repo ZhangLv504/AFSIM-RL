@@ -1,0 +1,87 @@
+{
+  "name": "afsimrl_v3_m0a_motion_arbitration",
+  "status": "frozen_for_m0b",
+  "protocol_version": 2,
+  "spec_version": 1,
+  "sequence": {
+    "scope": "per_unit_per_episode",
+    "type": "positive_int32",
+    "minimum": 1,
+    "maximum": 2147483647,
+    "strictly_increasing": true,
+    "rejected_request_consumes_sequence": true
+  },
+  "request": {
+    "required_fields": ["unit_id", "command_seq", "owner", "skill_id"],
+    "optional_fields": ["target_track_id", "zone_id", "parameters"],
+    "commit_marker": "command_seq",
+    "commit_marker_written_last": true
+  },
+  "receipt": {
+    "required_fields": [
+      "unit_id",
+      "command_seq",
+      "result",
+      "reason",
+      "skill_state",
+      "control_owner",
+      "active_command_seq"
+    ],
+    "commit_marker": "command_seq",
+    "commit_marker_written_last": true
+  },
+  "enums": {
+    "control_owner": {
+      "NATIVE": 0,
+      "RL_COMMAND": 1,
+      "SKILL_INTERNAL": 2
+    },
+    "receipt_result": {
+      "ACCEPTED": 1,
+      "INTERRUPTED_PREVIOUS": 2,
+      "REJECTED": 3
+    },
+    "skill_state": {
+      "IDLE": 0,
+      "RUNNING": 1,
+      "DONE": 2,
+      "FAILED": 3,
+      "INTERRUPTED": 4
+    },
+    "reason": {
+      "NONE": 0,
+      "STALE_SEQUENCE": 1,
+      "UNKNOWN_SKILL": 2,
+      "EXECUTION_FAILED": 3,
+      "PREEMPTED_BY_NEW_COMMAND": 4,
+      "UNIT_NOT_FOUND": 5,
+      "UNIT_DEAD": 6,
+      "SKILL_NOT_ALLOWED": 7,
+      "TARGET_REQUIRED": 8,
+      "TARGET_FORBIDDEN": 9,
+      "TARGET_NOT_FOUND": 10,
+      "TARGET_TYPE_MISMATCH": 11,
+      "ZONE_NOT_FOUND": 12,
+      "LOS_BLOCKED": 13,
+      "RESOURCE_UNAVAILABLE": 14,
+      "SAFETY_BLOCKED": 15,
+      "TERRAIN_UNAVAILABLE": 16,
+      "OWNER_CONFLICT": 17,
+      "MALFORMED_REQUEST": 18,
+      "DUPLICATE_UNIT_ORDER": 19
+    }
+  },
+  "rules": [
+    "A rejected request never changes motion, active skill, active_command_seq, control_owner, or skill timer.",
+    "A valid new command that replaces a running command returns INTERRUPTED_PREVIOUS and emits an INTERRUPTED lifecycle event for the replaced command.",
+    "KEEP and an omitted unit preserve the active command and do not reset its timer.",
+    "Only the arbitration entry point may authorize mover-changing commands for a managed unit.",
+    "Static routes are declarations and recovery targets; undeclared processors may not reassert them while a skill owns motion.",
+    "Lifecycle completion and failure are events separate from command receipts."
+  ],
+  "probe_skill_codes": {
+    "DIVERT_LOCATION": 1,
+    "RETURN_DEFAULT_ROUTE": 2,
+    "UNKNOWN_FOR_REJECTION_TEST": 99
+  }
+}
