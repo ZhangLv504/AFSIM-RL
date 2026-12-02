@@ -1,5 +1,5 @@
-# Observe two basic movement behaviors in an unarmed, isolated fixture.
-end_time 26 sec
+# Observe continuing, holding, and automatic resumption in an unarmed fixture.
+end_time 40 sec
 multi_threading false
 random_seed 1
 
@@ -47,6 +47,10 @@ execute at_time 10 sec absolute
    writeln("M0A_BEHAVIOR|event=choice|case=HOLD|t=", TIME_NOW, "|behavior=hold");
 end_execute
 
+execute at_time 10.1 sec absolute
+   SampleBothBehaviors();
+end_execute
+
 execute at_time 11 sec absolute
    SampleBothBehaviors();
 end_execute
@@ -56,5 +60,21 @@ execute at_time 18 sec absolute
 end_execute
 
 execute at_time 24 sec absolute
+   SampleBothBehaviors();
+end_execute
+
+execute at_time 29.9 sec absolute
+   SampleBothBehaviors();
+end_execute
+
+execute at_time 30.1 sec absolute
+   SampleBothBehaviors();
+end_execute
+
+execute at_time 31 sec absolute
+   SampleBothBehaviors();
+end_execute
+
+execute at_time 38 sec absolute
    SampleBothBehaviors();
 end_execute
