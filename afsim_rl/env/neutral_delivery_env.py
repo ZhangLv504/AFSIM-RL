@@ -34,6 +34,19 @@ METERS_PER_LATITUDE_DEGREE = 111_120.0
 DEFAULT_ROUTE_LENGTH_M = 111.12
 
 
+@dataclass(frozen=True)
+class DeliveryCase:
+    route_length_m: float | None = None
+    stop_position_m: float = STOP_POSITION_M
+
+    def __post_init__(self) -> None:
+        length_m = DEFAULT_ROUTE_LENGTH_M if self.route_length_m is None else self.route_length_m
+        if not MIN_ROUTE_LENGTH_M <= length_m <= MAX_ROUTE_LENGTH_M:
+            raise ValueError(f"Neutral delivery route length must be within {MIN_ROUTE_LENGTH_M:g}–{MAX_ROUTE_LENGTH_M:g} m")
+        if not STOP_TOLERANCE_M < self.stop_position_m < length_m - STOP_TOLERANCE_M:
+            raise ValueError("The delivery stop zone must be strictly inside the route")
+
+
 def render_delivery_route(length_m: float) -> str:
     if not MIN_ROUTE_LENGTH_M <= length_m <= MAX_ROUTE_LENGTH_M:
         raise ValueError(f"Neutral delivery route length must be within {MIN_ROUTE_LENGTH_M:g}–{MAX_ROUTE_LENGTH_M:g} m")
@@ -183,9 +196,8 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
             raise ValueError("max_steps must be a positive integer")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be positive and finite")
-        length_m = DEFAULT_ROUTE_LENGTH_M if route_length_m is None else route_length_m
-        if not STOP_TOLERANCE_M < stop_position_m < length_m - STOP_TOLERANCE_M:
-            raise ValueError("The delivery stop zone must be strictly inside the route")
+        self._default_case = DeliveryCase(route_length_m, stop_position_m)
+        self._case = self._default_case
         self.action_space = spaces.Discrete(len(DeliveryAction))
         self.observation_space = spaces.Box(
             low=np.zeros(5, dtype=np.float32),
@@ -194,8 +206,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         self.last_run: EpisodeRun | None = None
         self._mission_path = mission.resolve()
         self._plugin_dir = plugin_dir.resolve()
-        self._route_template = None if route_length_m is None else render_delivery_route(route_length_m)
-        self._stop_position_m = stop_position_m
+        self._route_templates: dict[float, str] = {}
         self._runs = ScenarioRunManager(
             PROJECT_ROOT, SCENARIO, run_root or PROJECT_ROOT / "workspace" / "neutral_delivery" / "runs"
         )
@@ -207,11 +218,14 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
 
     @property
     def stop_position_m(self) -> float:
-        return self._stop_position_m
+        return self._case.stop_position_m
 
     def reset(
         self, *, seed: int | None = None, options: dict | None = None
     ) -> tuple[np.ndarray, dict]:
+        case = (options or {}).get("delivery_case", self._default_case)
+        if not isinstance(case, DeliveryCase):
+            raise ValueError("reset option delivery_case must be a DeliveryCase")
         super().reset(seed=seed)
         self.close()
         if not self._mission_path.is_file():
@@ -222,8 +236,14 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         self._engine_seed = int(self.np_random.integers(1, 2**31 - 1))
         self._step = 0
         self._stop_seconds = 0
+        self._case = case
+        template_text = None
+        if case.route_length_m is not None:
+            if case.route_length_m not in self._route_templates:
+                self._route_templates[case.route_length_m] = render_delivery_route(case.route_length_m)
+            template_text = self._route_templates[case.route_length_m]
         self.last_run = self._runs.create(
-            self._engine_seed, self._max_steps, STEP_SECONDS, template_text=self._route_template
+            self._engine_seed, self._max_steps, STEP_SECONDS, template_text=template_text
         )
         try:
             self._mission = _DeliveryMission(

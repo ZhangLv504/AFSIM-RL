@@ -9,10 +9,11 @@ from afsim_rl.env.neutral_delivery_env import (
     DEFAULT_ROUTE_LENGTH_M,
     SCENARIO,
     AfsimNeutralDeliveryEnv,
+    DeliveryCase,
     render_delivery_route,
 )
-from tools.benchmark_neutral_delivery import delivery_policy_observation, evaluate_policy, rule_action
-from tools.evaluate_neutral_delivery_routes import LENGTH_TOLERANCE_M
+from tools.benchmark_neutral_delivery import DeliveryCaseSchedule, delivery_policy_observation, evaluate_policy, rule_action
+from tools.evaluate_neutral_delivery_routes import LENGTH_TOLERANCE_M, same_delivery_case
 
 
 @pytest.mark.parametrize("length_m", [40, 120, float("nan")])
@@ -54,6 +55,30 @@ def test_frozen_policy_stop_zone_uses_the_case_target():
     np.testing.assert_array_equal(original[:-1], relocated[:-1])
     assert original[-1] == 0
     assert relocated[-1] == 1
+
+
+def test_holdout_identity_uses_both_length_and_stop():
+    training = DeliveryCase(80, 20)
+    assert same_delivery_case(training, DeliveryCase(80.01, 20))
+    assert not same_delivery_case(training, DeliveryCase(80, 60))
+    assert not same_delivery_case(training, DeliveryCase(95, 20))
+    assert same_delivery_case(DeliveryCase(), DeliveryCase(DEFAULT_ROUTE_LENGTH_M, 40))
+
+
+@pytest.mark.skipif(
+    not (DEFAULT_MISSION.is_file() and (DEFAULT_PLUGIN_DIR / "wsf_neutral_delivery.dll").is_file()),
+    reason="AFSIM SDK mission and the neutral delivery Release plugin are required",
+)
+def test_case_schedule_rotates_and_restarts_at_the_worker_offset(tmp_path):
+    with AfsimNeutralDeliveryEnv(run_root=tmp_path) as raw:
+        cases = [DeliveryCase(80, 20), DeliveryCase(95, 60)]
+        env = DeliveryCaseSchedule(raw, cases, worker=1)
+        for seed, index in [(42, 1), (None, 0), (42, 1)]:
+            observation, info = env.reset(seed=seed)
+            assert info["delivery_case_index"] == index
+            assert observation[2] == pytest.approx(cases[index].route_length_m, abs=LENGTH_TOLERANCE_M)
+            assert raw.stop_position_m == cases[index].stop_position_m
+            assert observation[4] == 0
 
 
 @pytest.mark.skipif(

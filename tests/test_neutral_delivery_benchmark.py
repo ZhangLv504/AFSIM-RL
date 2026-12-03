@@ -6,6 +6,7 @@ from afsim_rl.env.neutral_delivery_env import (
     DEFAULT_PLUGIN_DIR,
     AfsimNeutralDeliveryEnv,
     DeliveryAction,
+    DeliveryCase,
 )
 from tools.benchmark_neutral_delivery import (
     DeliveryPhaseControl,
@@ -153,6 +154,18 @@ def test_departure_credit_requires_leaving_after_a_valid_stop(tmp_path):
         assert reward == pytest.approx(0.25 + 0.002 * float(departed[0] - held[0]) - 0.02)
         moved, reward, *_ = env.step(DeliveryAction.CONTINUE)
         assert reward == pytest.approx(0.002 * float(moved[0] - departed[0]) - 0.02)
+
+
+@requires_delivery_engine
+def test_departure_credit_uses_the_current_episode_stop(tmp_path):
+    with AfsimNeutralDeliveryEnv(run_root=tmp_path) as raw_env:
+        env = DeliveryProgressReward(raw_env, credit_departure=True)
+        env.reset(seed=42, options={"delivery_case": DeliveryCase(80, 20)})
+        env.step(DeliveryAction.CONTINUE)
+        env.step(DeliveryAction.HOLD)
+        held, *_ = env.step(DeliveryAction.CONTINUE)
+        departed, reward, *_ = env.step(DeliveryAction.RESUME)
+        assert reward == pytest.approx(0.25 + 0.002 * float(departed[0] - held[0]) - 0.02)
 
 
 @requires_delivery_engine

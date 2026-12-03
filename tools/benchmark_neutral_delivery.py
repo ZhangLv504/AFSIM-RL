@@ -9,6 +9,7 @@ import math
 import time
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
+from dataclasses import asdict
 from enum import IntEnum
 from functools import partial
 from pathlib import Path
@@ -28,6 +29,7 @@ from afsim_rl.env.neutral_delivery_env import (
     STOP_TOLERANCE_M,
     AfsimNeutralDeliveryEnv,
     DeliveryAction,
+    DeliveryCase,
 )
 
 if TYPE_CHECKING:
@@ -76,6 +78,30 @@ class DeliveryPhaseControl(gym.Wrapper):
         observation, _, terminated, truncated, _ = result
         self._holding = None if terminated or truncated else bool(observation[HOLDING_INDEX])
         return result
+
+
+class DeliveryCaseSchedule(gym.Wrapper):
+    """Rotate tasks per episode, starting at a different offset for each worker."""
+
+    def __init__(self, env: gym.Env, cases: Sequence[DeliveryCase], worker: int):
+        super().__init__(env)
+        self._cases = tuple(cases)
+        if not self._cases:
+            raise ValueError("At least one delivery case is required")
+        self._first_index = worker % len(self._cases)
+        self._next_index = self._first_index
+
+    def reset(self, *, seed=None, options=None):
+        index = self._first_index if seed is not None else self._next_index
+        case_options = {**(options or {}), "delivery_case": self._cases[index]}
+        observation, info = self.env.reset(seed=seed, options=case_options)
+        self._active_index = index
+        self._next_index = (index + 1) % len(self._cases)
+        return observation, {**info, "delivery_case_index": index}
+
+    def step(self, action):
+        observation, reward, terminated, truncated, info = self.env.step(action)
+        return observation, reward, terminated, truncated, {**info, "delivery_case_index": self._active_index}
 
 
 def is_in_stop_zone(position: float, stop_position_m: float = STOP_POSITION_M) -> bool:
@@ -132,7 +158,6 @@ class DeliveryProgressReward(gym.Wrapper):
     def __init__(self, env: AfsimNeutralDeliveryEnv, *, credit_departure: bool = False):
         super().__init__(env)
         self._credit_departure = credit_departure
-        self._stop_position_m = env.stop_position_m
 
     def stop_credit(self, observation: np.ndarray) -> float:
         dwell = float(observation[STOP_SECONDS_INDEX])
@@ -142,7 +167,7 @@ class DeliveryProgressReward(gym.Wrapper):
         # The second half of the credit is earned only once the vehicle leaves the stop.
         departed = (
             dwell >= REQUIRED_STOP_SECONDS
-            and observation[POSITION_INDEX] > self._stop_position_m + STOP_TOLERANCE_M
+            and observation[POSITION_INDEX] > self.env.stop_position_m + STOP_TOLERANCE_M
         )
         return 0.125 * dwell + (0.25 if departed else 0.0)
 
@@ -308,11 +333,14 @@ def train_and_evaluate_ppo(
     ppo_learning_rate: float = 0.0003,
     workers: int = 1,
     initial_imitation_report: Path | None = None,
+    training_cases: Sequence[DeliveryCase] = (),
 ) -> dict:
     if workers < 1 or PPO_ROLLOUT_STEPS % workers:
         raise ValueError("workers must be a positive divisor of the PPO rollout batch size")
     if imitation_episodes and initial_imitation_report is not None:
         raise ValueError("Choose new imitation episodes or a saved imitation checkpoint")
+    if training_cases and not include_stop_zone:
+        raise ValueError("Mixed delivery cases require the stop-zone policy input")
 
     import torch
     from stable_baselines3 import PPO
@@ -320,15 +348,23 @@ def train_and_evaluate_ppo(
     from stable_baselines3.common.monitor import Monitor
     from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
-    class RolloutTiming(BaseCallback):
+    class TrainingTelemetry(BaseCallback):
         def __init__(self):
             super().__init__()
             self.durations = []
+            self.case_counts = [{"episodes": 0, "delivered": 0} for _ in training_cases]
 
         def _on_rollout_start(self) -> None:
             self.started = time.perf_counter()
 
         def _on_step(self) -> bool:
+            if training_cases:
+                for info in self.locals["infos"]:
+                    episode = info.get("episode")
+                    if episode is not None:
+                        counts = self.case_counts[episode["delivery_case_index"]]
+                        counts["episodes"] += 1
+                        counts["delivered"] += int(episode["delivery_complete"])
             return True
 
         def _on_rollout_end(self) -> None:
@@ -355,11 +391,15 @@ def train_and_evaluate_ppo(
             if training_reward != "terminal":
                 reward_env = DeliveryProgressReward(raw, credit_departure=training_reward == "departure")
             action_env = DeliveryPhaseControl(reward_env) if policy_actions == "phase" else reward_env
-            transform = partial(
-                delivery_policy_observation, scale=scale, include_stop_zone=include_stop_zone,
-                stop_position_m=raw.stop_position_m,
-            )
+            def transform(observation: np.ndarray) -> np.ndarray:
+                return delivery_policy_observation(
+                    observation, scale, include_stop_zone, stop_position_m=raw.stop_position_m
+                )
+
             normalized_env = gym.wrappers.TransformObservation(action_env, transform, normalized_space)
+            if training_cases:
+                scheduled_env = DeliveryCaseSchedule(normalized_env, training_cases, worker)
+                return Monitor(scheduled_env, info_keywords=("delivery_complete", "delivery_case_index"))
             return Monitor(normalized_env, info_keywords=("delivery_complete",))
 
         factories = [partial(make_training_env, worker) for worker in range(workers)]
@@ -415,11 +455,11 @@ def train_and_evaluate_ppo(
 
         initial_policy_sha256 = policy_weights_sha256(model.policy)
         print(f"Training PPO for {steps} steps with {workers} worker(s)", flush=True)
-        rollout_timing = RolloutTiming()
+        telemetry = TrainingTelemetry()
         learn_started = time.perf_counter()
-        model.learn(total_timesteps=steps, callback=rollout_timing)
+        model.learn(total_timesteps=steps, callback=telemetry)
         timings["learn_seconds"] = time.perf_counter() - learn_started
-        timings["rollout_seconds"] = sum(rollout_timing.durations)
+        timings["rollout_seconds"] = sum(telemetry.durations)
         timings["other_learn_seconds"] = timings["learn_seconds"] - timings["rollout_seconds"]
         model_path = output_dir / "ppo.zip"
         model.save(model_path)
@@ -444,13 +484,15 @@ def train_and_evaluate_ppo(
         "workers": workers,
         "rollout_steps_per_worker": rollout_steps_per_worker,
         "rollout_batch_size": PPO_ROLLOUT_STEPS,
-        "completed_rollouts": len(rollout_timing.durations),
+        "completed_rollouts": len(telemetry.durations),
         "trained_steps": trained_steps,
         "timings": timings,
         "initial_policy_sha256": initial_policy_sha256,
         "recent_stochastic_training": recent_training,
         "network_input_scale": scale.tolist(),
         "network_input_fields": observation_fields,
+        "training_cases": [asdict(case) for case in training_cases or [DeliveryCase()]],
+        "training_case_counts": telemetry.case_counts,
         "model": str(model_path),
         "before_training": before_training,
         "after_training": evaluation,
@@ -479,6 +521,10 @@ def main() -> int:
         "--initial-imitation-report", type=Path, help="Initialize from imitation.zip next to a benchmark summary."
     )
     parser.add_argument("--ppo-workers", type=int, default=1, help="Parallel Gym environments, a divisor of 128.")
+    parser.add_argument(
+        "--training-case", type=float, nargs=2, action="append", metavar=("LENGTH_M", "STOP_M"),
+        help="Rotate this route length and stop position during PPO training. May be repeated.",
+    )
     parser.add_argument("--ppo-learning-rate", type=float, default=0.0003)
     parser.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "workspace" / "neutral_delivery" / "benchmark")
     args = parser.parse_args()
@@ -494,6 +540,16 @@ def main() -> int:
         parser.error("imitation-episodes must be nonnegative and requires --ppo-steps")
     if args.initial_imitation_report and not args.ppo_steps:
         parser.error("initial-imitation-report requires --ppo-steps")
+    if args.training_case and not args.ppo_steps:
+        parser.error("training-case requires --ppo-steps")
+    if args.training_case and not args.include_stop_zone:
+        parser.error("training-case requires --include-stop-zone for goal-aware policy input")
+    try:
+        training_cases = tuple(DeliveryCase(*coords) for coords in args.training_case or ())
+    except ValueError as error:
+        parser.error(str(error))
+    if len(set(training_cases)) != len(training_cases):
+        parser.error("training-case must not repeat a route and stop pair")
     if not math.isfinite(args.ppo_learning_rate) or args.ppo_learning_rate <= 0:
         parser.error("ppo-learning-rate must be positive and finite")
 
@@ -537,6 +593,7 @@ def main() -> int:
                 ppo_learning_rate=args.ppo_learning_rate,
                 workers=args.ppo_workers,
                 initial_imitation_report=args.initial_imitation_report,
+                training_cases=training_cases,
             )
         except Exception as error:
             report["ppo_error"] = str(error)

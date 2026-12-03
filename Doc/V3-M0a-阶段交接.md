@@ -519,6 +519,19 @@ foreach ($deliveryWorkers in @(1, 4)) {
 
 本机这次对照的初始策略权重和源检查点哈希一致，两组完成 16 批采样、2,048 步。4 实例的训练加速为 2.33 倍，含向量环境启停为 2.07 倍。两份最终模型重载后在原任务上各 20/20 送达，在训练未使用的 20 米与 60 米停车点上也各 40/40 送达。 [串行训练摘要](../workspace/neutral_delivery/benchmark/run-n9yd9tan/summary.json) · [四实例训练摘要](../workspace/neutral_delivery/benchmark/run-ai9m_idt/summary.json) · [冻结模型停车点复验](../workspace/neutral_delivery/route-evaluation/run-j_gs32bv/summary.json)
 
+#### 多路线与停车点的混合训练
+
+每个训练实例在回合重置时轮换任务，从不同的组合开始。路线模板、停车判定、模型的 `in_stop_zone` 输入和驶离奖励都使用当前回合的配置。训练组合为 80/20、80/40、95/40、95/60、118/40、118/60；前一个数字是路线长度，后一个是停车点，单位为米。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --episodes 20 --train-seed 42 --ppo-steps 2048 --ppo-workers 4 --training-reward departure --policy-actions phase --include-stop-zone --initial-imitation-report workspace/neutral_delivery/benchmark/run-phxx9qgt/summary.json --ppo-learning-rate 0.00003 --training-case 80 20 --training-case 80 40 --training-case 95 40 --training-case 95 60 --training-case 118 40 --training-case 118 60
+.\.venv\Scripts\python.exe -m tools.evaluate_neutral_delivery_routes --benchmark-report workspace/neutral_delivery/benchmark/run-ai9m_idt/summary.json --benchmark-report workspace/neutral_delivery/benchmark/run-ztfrw0qb/summary.json --case 80 60 --case 95 20 --case 118 20 --episodes 20 --eval-seed 5000
+```
+
+固定路线组和混合组从相同的策略权重出发，各用 4 实例采样 2,048 步，均为 16 个更新批次。评估重载两份权重，先复跑原任务，再比较三组留出组合。评估程序核对两份报告的训练组合，拒绝与训练组合重合的留出项。
+
+混合组每个训练组合完成 44–46 局，共 271 局。固定路线模型、混合模型和规则基线在三组留出组合上均各 60/60 送达，对应三种长度的用时均为 6、7、8 个仿真秒。原任务也各 20/20 送达。三组留出组合与两组训练配置均无重叠，两份模型评估前后的哈希一致。本轮的送达率和用时无法区分两种训练配置。 [混合训练摘要](../workspace/neutral_delivery/benchmark/run-ztfrw0qb/summary.json) · [留出组合对照](../workspace/neutral_delivery/route-evaluation/run-tiehkosb/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)
