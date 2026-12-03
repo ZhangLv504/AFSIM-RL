@@ -42,13 +42,25 @@ class DeliveryCase:
     stop_position_m: float = STOP_POSITION_M
     cruise_speed_mps: float = DEFAULT_CRUISE_SPEED_MPS
     bend_at_m: float | None = None
+    second_stop_position_m: float | None = None
+
+    @property
+    def stop_positions_m(self) -> tuple[float, ...]:
+        if self.second_stop_position_m is None:
+            return (self.stop_position_m,)
+        return self.stop_position_m, self.second_stop_position_m
 
     def __post_init__(self) -> None:
         length_m = DEFAULT_ROUTE_LENGTH_M if self.route_length_m is None else self.route_length_m
         if not MIN_ROUTE_LENGTH_M <= length_m <= MAX_ROUTE_LENGTH_M:
             raise ValueError(f"Neutral delivery route length must be within {MIN_ROUTE_LENGTH_M:g}–{MAX_ROUTE_LENGTH_M:g} m")
-        if not STOP_TOLERANCE_M < self.stop_position_m < length_m - STOP_TOLERANCE_M:
+        if any(not STOP_TOLERANCE_M < position < length_m - STOP_TOLERANCE_M for position in self.stop_positions_m):
             raise ValueError("The delivery stop zone must be strictly inside the route")
+        if (
+            self.second_stop_position_m is not None
+            and self.second_stop_position_m - self.stop_position_m <= 2 * STOP_TOLERANCE_M
+        ):
+            raise ValueError("The second stop zone must follow and must not overlap the first zone")
         if not 0 < self.cruise_speed_mps <= MAX_CRUISE_SPEED_MPS:
             raise ValueError(f"Neutral delivery cruise speed must be positive and at most {MAX_CRUISE_SPEED_MPS:g} m/s")
         if self.bend_at_m is not None and not 0 < self.bend_at_m < length_m:
@@ -197,10 +209,11 @@ class _DeliveryMission:
 
 
 class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
-    """Complete a two-second stop at the specified position before reaching the endpoint.
+    """Complete each required two-second stop in order before reaching the endpoint.
 
     Observation columns are position along the route in meters, speed in meters
     per second, remaining distance in meters, holding flag, and verified stop seconds.
+    Two-stop cases append the number of completed stops to the observation.
     HOLD persists until RESUME. CONTINUE leaves the current motion state in place.
     """
 
@@ -216,6 +229,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         stop_position_m: float = STOP_POSITION_M,
         cruise_speed_mps: float = DEFAULT_CRUISE_SPEED_MPS,
         bend_at_m: float | None = None,
+        second_stop_position_m: float | None = None,
         max_steps: int = 30,
         timeout: float = 10,
         observe_process: Callable[[subprocess.Popen[str]], None] | None = None,
@@ -224,12 +238,17 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
             raise ValueError("max_steps must be a positive integer")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be positive and finite")
-        self._default_case = DeliveryCase(route_length_m, stop_position_m, cruise_speed_mps, bend_at_m)
+        self._default_case = DeliveryCase(
+            route_length_m, stop_position_m, cruise_speed_mps, bend_at_m, second_stop_position_m
+        )
         self._case = self._default_case
         self.action_space = spaces.Discrete(len(DeliveryAction))
+        high = [120, MAX_CRUISE_SPEED_MPS, 120, 1, REQUIRED_STOP_SECONDS]
+        if second_stop_position_m is not None:
+            self.observation_fields = (*self.observation_fields, "stops_completed")
+            high.append(2)
         self.observation_space = spaces.Box(
-            low=np.zeros(5, dtype=np.float32),
-            high=np.array([120, MAX_CRUISE_SPEED_MPS, 120, 1, REQUIRED_STOP_SECONDS], dtype=np.float32),
+            low=np.zeros(len(high), dtype=np.float32), high=np.array(high, dtype=np.float32)
         )
         self.last_run: EpisodeRun | None = None
         self._mission_path = mission.resolve()
@@ -256,12 +275,18 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
     def bend_at_m(self) -> float | None:
         return self._case.bend_at_m
 
+    @property
+    def delivery_case(self) -> DeliveryCase:
+        return self._case
+
     def reset(
         self, *, seed: int | None = None, options: dict | None = None
     ) -> tuple[np.ndarray, dict]:
         case = (options or {}).get("delivery_case", self._default_case)
         if not isinstance(case, DeliveryCase):
             raise ValueError("reset option delivery_case must be a DeliveryCase")
+        if len(case.stop_positions_m) != len(self._default_case.stop_positions_m):
+            raise ValueError("reset option delivery_case must preserve the number of stops")
         super().reset(seed=seed)
         self.close()
         if not self._mission_path.is_file():
@@ -272,6 +297,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         self._engine_seed = int(self.np_random.integers(1, 2**31 - 1))
         self._step = 0
         self._stop_seconds = 0
+        self._stops_completed = 0
         self._case = case
         template_text = None
         key = case.route_length_m, case.cruise_speed_mps, case.bend_at_m
@@ -303,14 +329,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         self._step += 1
         try:
             frame = self._mission.step(DeliveryAction(int(action)), self._step)
-            if self._stop_seconds < REQUIRED_STOP_SECONDS:
-                stationary_at_stop = (
-                    frame.holding
-                    and frame.speed <= STATIONARY_TOLERANCE
-                    and abs(frame.position - self._frame.position) <= STATIONARY_TOLERANCE
-                    and abs(frame.position - self.stop_position_m) <= STOP_TOLERANCE_M
-                )
-                self._stop_seconds = self._stop_seconds + 1 if stationary_at_stop else 0
+            self._update_stops(frame, self._frame)
             self._frame = frame
             observation = self._observation(frame)
         except BaseException:
@@ -326,10 +345,30 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
             self.close()
         return observation, reward, terminated, truncated, info
 
-    def _observation(self, frame: _Frame) -> np.ndarray:
-        observation = np.array(
-            [frame.position, frame.speed, frame.remaining, frame.holding, self._stop_seconds], dtype=np.float32
+    def _update_stops(self, frame: _Frame, previous: _Frame) -> None:
+        stops = self._case.stop_positions_m
+        if self._stops_completed == len(stops):
+            return
+        if self._stop_seconds == REQUIRED_STOP_SECONDS:
+            if not frame.holding and frame.position > stops[self._stops_completed - 1] + STOP_TOLERANCE_M:
+                self._stop_seconds = 0
+            return
+
+        stationary_at_stop = (
+            frame.holding
+            and frame.speed <= STATIONARY_TOLERANCE
+            and abs(frame.position - previous.position) <= STATIONARY_TOLERANCE
+            and abs(frame.position - stops[self._stops_completed]) <= STOP_TOLERANCE_M
         )
+        self._stop_seconds = self._stop_seconds + 1 if stationary_at_stop else 0
+        if self._stop_seconds == REQUIRED_STOP_SECONDS:
+            self._stops_completed += 1
+
+    def _observation(self, frame: _Frame) -> np.ndarray:
+        values = [frame.position, frame.speed, frame.remaining, frame.holding, self._stop_seconds]
+        if self._case.second_stop_position_m is not None:
+            values.append(self._stops_completed)
+        observation = np.array(values, dtype=np.float32)
         if not self.observation_space.contains(observation):
             raise RuntimeError(f"Delivery observation is outside the fixture bounds: {observation}")
         return observation
@@ -339,7 +378,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
             "simulation_seconds": frame.time,
             "engine_seed": self._engine_seed,
             "delivery_complete": frame.remaining <= ARRIVAL_TOLERANCE_M
-            and self._stop_seconds == REQUIRED_STOP_SECONDS,
+            and self._stops_completed == len(self._case.stop_positions_m),
         }
 
     def close(self) -> None:

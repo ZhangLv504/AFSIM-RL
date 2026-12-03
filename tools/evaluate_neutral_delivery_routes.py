@@ -91,7 +91,7 @@ def same_delivery_case(first: DeliveryCase, second: DeliveryCase) -> bool:
     )
     return (
         route_length_matches(first_length, second_length)
-        and first.stop_position_m == second.stop_position_m
+        and first.stop_positions_m == second.stop_positions_m
         and abs(first.cruise_speed_mps - second.cruise_speed_mps) <= SPEED_TOLERANCE_MPS
         and same_bend
     )

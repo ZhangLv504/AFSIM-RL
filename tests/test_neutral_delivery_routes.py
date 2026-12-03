@@ -82,6 +82,7 @@ def test_holdout_identity_uses_route_stop_and_speed():
     assert not same_delivery_case(training, DeliveryCase(95, 20))
     assert not same_delivery_case(training, DeliveryCase(80, 20, 10))
     assert not same_delivery_case(training, DeliveryCase(80, 20, bend_at_m=30))
+    assert not same_delivery_case(training, DeliveryCase(80, 20, second_stop_position_m=60))
     assert same_delivery_case(DeliveryCase(), DeliveryCase(DEFAULT_ROUTE_LENGTH_M, 40))
 
 

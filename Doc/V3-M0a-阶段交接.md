@@ -553,6 +553,19 @@ cmake --build workspace/neutral_delivery/plugin-build --config Release
 
 在原直线和单弯路线上，规则基线与两份冻结模型均分别 20/20 送达，均用时 8 个仿真秒。单弯实测总长约 111.12 米，60 局均进入第二段，沿程距离没有回退，在沿程约 40.02 米处停满两秒，随后恢复至 20 m/s。两份检查点的哈希保持一致。Release 重建、102 项 pytest、原固定轨迹验收及 10 m/s 冒烟复验均通过。 [单弯对照摘要](../workspace/neutral_delivery/route-evaluation/run-m19_jhud/summary.json)
 
+#### 单弯路线的双站配送基线
+
+`--two-stop-bend` 沿用 111.12 米路线、30 米弯道和 20 m/s 巡航速度，要求车辆在沿程 20 ± 1 米和 60 ± 1 米处依次连续停留两秒。双站观测增加 `stops_completed`。每站完成时记录位置和仿真时间，驶出当前站后切换停车目标。规则和 PPO 使用同一套完成判定。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --two-stop-bend --episodes 20 --eval-seed 8000
+.\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --two-stop-bend --episodes 20 --eval-seed 8000 --train-seed 42 --ppo-steps 2048 --ppo-workers 4 --training-reward departure --policy-actions phase --include-stop-zone --imitation-episodes 8 --ppo-learning-rate 0.00003
+```
+
+规则基线 20/20 送达。车辆在沿程约 20.03 米和 59.96 米处各完成一次有效停留，分别在第 3 和第 7 仿真秒停满，全程 10 秒。实机回归覆盖延长第一站停留和只停其中一站，前者每站仍只计一次，后者到达终点时均判为漏停。[规则基线摘要](../workspace/neutral_delivery/benchmark/run-h_hl9d1i/summary.json)
+
+种子 42 的初始 PPO 评估为 0/20。用种子 8020–8027 采集 8 局规则示范，共 80 个样本。模仿训练后的模型和 4 实例采样 2,048 步微调后的模型从磁盘重载后，使用确定性动作在评估种子 8000–8019 上分别 20/20 送达，均用时 10 秒。此次评估覆盖同一条双站路线和一个训练初始化。[训练对照摘要](../workspace/neutral_delivery/benchmark/run-7_pecfhz/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)

@@ -9,6 +9,7 @@ from afsim_rl.env.neutral_delivery_env import (
     DeliveryCase,
 )
 from tools.benchmark_neutral_delivery import (
+    TWO_STOP_BEND,
     DeliveryPhaseControl,
     DeliveryProgressReward,
     PhaseAction,
@@ -99,6 +100,58 @@ def test_rule_benchmark_runs_in_afsim(tmp_path):
     assert result["mean_steps"] == 8
     assert result["mean_reward"] == 1
     assert all(episode["stop_seconds"] == 2 for episode in result["episodes"])
+
+
+@requires_delivery_engine
+def test_two_stop_rule_verifies_each_station_once_even_with_extra_dwell(tmp_path):
+    with AfsimNeutralDeliveryEnv(run_root=tmp_path, stop_position_m=20, bend_at_m=30, second_stop_position_m=60) as env:
+        delayed = False
+
+        def rule_with_extra_dwell(observation):
+            nonlocal delayed
+            action = rule_action(observation, delivery_case=env.delivery_case)
+            if action == DeliveryAction.RESUME and not delayed:
+                delayed = True
+                return DeliveryAction.CONTINUE
+            return action
+
+        episode, = evaluate_policy(env, rule_with_extra_dwell, [8000])["episodes"]
+
+    assert episode["outcome"] == "delivered"
+    assert episode["entered_second_leg"] and episode["progress_is_monotone"]
+    first, second = episode["verified_stops"]
+    assert [first["target_m"], second["target_m"]] == [20, 60]
+    assert [first["position_m"], second["position_m"]] == pytest.approx([20, 60], abs=1)
+    assert [first["stop_seconds"], second["stop_seconds"]] == [2, 2]
+    assert [first["completed_at_s"], second["completed_at_s"]] == [3, 8]
+    assert episode["steps"] == 11
+
+
+@requires_delivery_engine
+@pytest.mark.parametrize(("steps_before_hold", "verified_targets"), [(1, [20]), (3, [])])
+def test_two_stop_delivery_fails_if_either_stop_is_skipped(tmp_path, steps_before_hold, verified_targets):
+    # Drive to exactly one station, stop for two seconds, then head to the endpoint.
+    actions = iter([
+        *([DeliveryAction.CONTINUE] * steps_before_hold),
+        DeliveryAction.HOLD,
+        DeliveryAction.CONTINUE,
+        DeliveryAction.RESUME,
+    ])
+    with AfsimNeutralDeliveryEnv(run_root=tmp_path, stop_position_m=20, bend_at_m=30, second_stop_position_m=60) as env:
+        episode, = evaluate_policy(env, lambda _: next(actions, DeliveryAction.CONTINUE), [8000])["episodes"]
+
+    assert episode["outcome"] == "missed_stop"
+    assert episode["reward"] == -1
+    assert [stop["target_m"] for stop in episode["verified_stops"]] == verified_targets
+
+
+def test_policy_uses_the_second_stop_zone_after_leaving_the_first():
+    scale = np.array([120, 30, 120, 1, 2, 2], dtype=np.float32)
+    at_second = np.array([60, 20, 51, 0, 0, 1], dtype=np.float32)
+    skipped_first = at_second.copy()
+    skipped_first[-1] = 0
+    assert delivery_policy_observation(at_second, scale, True, delivery_case=TWO_STOP_BEND)[-1] == 1
+    assert delivery_policy_observation(skipped_first, scale, True, delivery_case=TWO_STOP_BEND)[-1] == 0
 
 
 @requires_delivery_engine

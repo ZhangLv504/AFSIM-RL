@@ -46,6 +46,8 @@ POSITION_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("position_m")
 SPEED_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("speed_mps")
 REMAINING_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("remaining_m")
 STOP_SECONDS_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("stop_seconds")
+STOPS_COMPLETED_INDEX = len(AfsimNeutralDeliveryEnv.observation_fields)
+TWO_STOP_BEND = DeliveryCase(stop_position_m=20, bend_at_m=30, second_stop_position_m=60)
 
 
 class PhaseAction(IntEnum):
@@ -110,15 +112,26 @@ def is_in_stop_zone(position: float, stop_position_m: float = STOP_POSITION_M) -
     return abs(position - stop_position_m) <= STOP_TOLERANCE_M
 
 
+def active_stop_index(observation: np.ndarray) -> int:
+    if len(observation) == STOPS_COMPLETED_INDEX:
+        return 0
+    # Keep the just-completed stop active while its verified dwell is visible.
+    completed = int(observation[STOPS_COMPLETED_INDEX])
+    return completed - int(observation[STOP_SECONDS_INDEX] >= REQUIRED_STOP_SECONDS)
+
+
 def delivery_policy_observation(
     observation: np.ndarray,
     scale: np.ndarray,
     include_stop_zone: bool,
     *,
     stop_position_m: float = STOP_POSITION_M,
+    delivery_case: DeliveryCase | None = None,
 ) -> np.ndarray:
     normalized = observation / scale
     if include_stop_zone:
+        if delivery_case is not None:
+            stop_position_m = delivery_case.stop_positions_m[active_stop_index(observation)]
         at_stop = np.float32(is_in_stop_zone(float(observation[POSITION_INDEX]), stop_position_m))
         return np.append(normalized, at_stop)
     return normalized
@@ -131,9 +144,12 @@ def deterministic_ppo_policy(
     include_stop_zone: bool,
     *,
     stop_position_m: float = STOP_POSITION_M,
+    delivery_case: DeliveryCase | None = None,
 ) -> Policy:
     def predict(observation: np.ndarray) -> int:
-        features = delivery_policy_observation(observation, scale, include_stop_zone, stop_position_m=stop_position_m)
+        features = delivery_policy_observation(
+            observation, scale, include_stop_zone, stop_position_m=stop_position_m, delivery_case=delivery_case
+        )
         action, _ = model.predict(features, deterministic=True)
         index = int(action.item())
         if policy_actions == "phase":
@@ -143,8 +159,14 @@ def deterministic_ppo_policy(
     return predict
 
 
-def rule_action(observation: np.ndarray, *, stop_position_m: float = STOP_POSITION_M) -> DeliveryAction:
-    position, _, _, holding, stop_seconds = observation
+def rule_action(
+    observation: np.ndarray, *, stop_position_m: float = STOP_POSITION_M, delivery_case: DeliveryCase | None = None
+) -> DeliveryAction:
+    if delivery_case is not None:
+        stop_position_m = delivery_case.stop_positions_m[active_stop_index(observation)]
+    position = observation[POSITION_INDEX]
+    holding = observation[HOLDING_INDEX]
+    stop_seconds = observation[STOP_SECONDS_INDEX]
     in_stop_zone = is_in_stop_zone(float(position), stop_position_m)
     stop_complete = stop_seconds >= REQUIRED_STOP_SECONDS
     if holding and (stop_complete or not in_stop_zone):
@@ -163,26 +185,30 @@ class DeliveryProgressReward(gym.Wrapper):
 
     def stop_credit(self, observation: np.ndarray) -> float:
         dwell = float(observation[STOP_SECONDS_INDEX])
+        index = active_stop_index(observation)
         if not self._credit_departure:
-            return 0.25 * dwell
+            return 0.5 * index + 0.25 * dwell
 
         # The second half of the credit is earned only once the vehicle leaves the stop.
         departed = (
             dwell >= REQUIRED_STOP_SECONDS
-            and observation[POSITION_INDEX] > self.env.stop_position_m + STOP_TOLERANCE_M
+            and observation[POSITION_INDEX] > self.env.delivery_case.stop_positions_m[index] + STOP_TOLERANCE_M
         )
-        return 0.125 * dwell + (0.25 if departed else 0.0)
+        return 0.5 * index + 0.125 * dwell + (0.25 if departed else 0.0)
 
     def reset(self, **kwargs):
         observation, info = self.env.reset(**kwargs)
         self._previous = observation
+        self._previous_stop_credit = self.stop_credit(observation)
         return observation, info
 
     def step(self, action):
         observation, reward, terminated, truncated, info = self.env.step(action)
         distance = float(observation[POSITION_INDEX] - self._previous[POSITION_INDEX])
-        stop_progress = self.stop_credit(observation) - self.stop_credit(self._previous)
+        credit = self.stop_credit(observation)
+        stop_progress = credit - self._previous_stop_credit
         self._previous = observation
+        self._previous_stop_credit = credit
         return observation, reward + 0.002 * distance + stop_progress - 0.02, terminated, truncated, info
 
 
@@ -198,7 +224,7 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
         actions = []
         episode_reward = 0.0
         first_hold_position_m = None
-        verified_stop_position_m = None
+        verified_stops = []
         first_resume_speed_mps = None
         while True:
             action = DeliveryAction(policy(observation))
@@ -213,8 +239,16 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
             previous_position = position
             if resuming and first_resume_speed_mps is None:
                 first_resume_speed_mps = float(observation[SPEED_INDEX])
-            if observation[STOP_SECONDS_INDEX] >= REQUIRED_STOP_SECONDS and verified_stop_position_m is None:
-                verified_stop_position_m = float(observation[POSITION_INDEX])
+            if (
+                observation[STOP_SECONDS_INDEX] == REQUIRED_STOP_SECONDS
+                and active_stop_index(observation) == len(verified_stops)
+            ):
+                verified_stops.append({
+                    "target_m": env.delivery_case.stop_positions_m[len(verified_stops)],
+                    "position_m": position,
+                    "stop_seconds": int(observation[STOP_SECONDS_INDEX]),
+                    "completed_at_s": info["simulation_seconds"],
+                })
             if terminated or truncated:
                 break
         if truncated:
@@ -227,28 +261,30 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
             entered_second_leg = any(
                 line.split()[2:3] == ["2"] for line in stdout.splitlines() if line.startswith("NEUTRAL_DELIVERY_PATH ")
             )
-        episodes.append(
-            {
-                "seed": seed,
-                "engine_seed": info["engine_seed"],
-                "route_length_m": route_length_m,
-                "target_cruise_speed_mps": env.cruise_speed_mps,
-                "initial_speed_mps": initial_speed_mps,
-                "first_resume_speed_mps": first_resume_speed_mps,
-                "target_bend_at_m": env.bend_at_m,
-                "entered_second_leg": entered_second_leg,
-                "progress_is_monotone": progress_is_monotone,
-                "target_stop_position_m": env.stop_position_m,
-                "first_hold_position_m": first_hold_position_m,
-                "verified_stop_position_m": verified_stop_position_m,
-                "outcome": outcome,
-                "reward": episode_reward,
-                "steps": len(actions),
-                "stop_seconds": int(observation[-1]),
-                "actions": actions,
-                "run_directory": str(env.last_run.directory),
-            }
-        )
+        episode = {
+            "seed": seed,
+            "engine_seed": info["engine_seed"],
+            "route_length_m": route_length_m,
+            "target_cruise_speed_mps": env.cruise_speed_mps,
+            "initial_speed_mps": initial_speed_mps,
+            "first_resume_speed_mps": first_resume_speed_mps,
+            "target_bend_at_m": env.bend_at_m,
+            "entered_second_leg": entered_second_leg,
+            "progress_is_monotone": progress_is_monotone,
+            "target_stop_position_m": env.stop_position_m,
+            "first_hold_position_m": first_hold_position_m,
+            "verified_stop_position_m": verified_stops[0]["position_m"] if verified_stops else None,
+            "outcome": outcome,
+            "reward": episode_reward,
+            "steps": len(actions),
+            "stop_seconds": int(observation[STOP_SECONDS_INDEX]),
+            "actions": actions,
+            "run_directory": str(env.last_run.directory),
+        }
+        if env.delivery_case.second_stop_position_m is not None:
+            episode["target_stop_positions_m"] = env.delivery_case.stop_positions_m
+            episode["verified_stops"] = verified_stops
+        episodes.append(episode)
 
     counts = {
         outcome: sum(episode["outcome"] == outcome for episode in episodes)
@@ -270,7 +306,7 @@ def collect_rule_demonstrations(
     labels = []
 
     def record_action(observation: np.ndarray) -> DeliveryAction:
-        action = rule_action(observation, stop_position_m=env.stop_position_m)
+        action = rule_action(observation, delivery_case=env.delivery_case)
         observations.append(observation.copy())
         if policy_actions == "phase":
             labels.append(int(action != DeliveryAction.CONTINUE))
@@ -398,10 +434,13 @@ def train_and_evaluate_ppo(
     timings = {}
     with make_env("ppo-spec") as spec, ExitStack() as cleanup:
         scale = spec.observation_space.high
+        evaluation_case = spec.delivery_case
+        if any(len(case.stop_positions_m) != len(evaluation_case.stop_positions_m) for case in training_cases):
+            raise ValueError("Training and evaluation cases must have the same number of stops")
 
         def normalized(observation: np.ndarray) -> np.ndarray:
             return delivery_policy_observation(
-                observation, scale, include_stop_zone, stop_position_m=spec.stop_position_m
+                observation, scale, include_stop_zone, delivery_case=evaluation_case
             )
 
         observation_fields = spec.observation_fields
@@ -415,9 +454,10 @@ def train_and_evaluate_ppo(
             if training_reward != "terminal":
                 reward_env = DeliveryProgressReward(raw, credit_departure=training_reward == "departure")
             action_env = DeliveryPhaseControl(reward_env) if policy_actions == "phase" else reward_env
+
             def transform(observation: np.ndarray) -> np.ndarray:
                 return delivery_policy_observation(
-                    observation, scale, include_stop_zone, stop_position_m=raw.stop_position_m
+                    observation, scale, include_stop_zone, delivery_case=raw.delivery_case
                 )
 
             normalized_env = gym.wrappers.TransformObservation(action_env, transform, normalized_space)
@@ -457,7 +497,7 @@ def train_and_evaluate_ppo(
         def evaluate_model(policy_model: PPO, label: str) -> dict:
             with make_env(label) as env:
                 policy = deterministic_ppo_policy(
-                    policy_model, scale, policy_actions, include_stop_zone, stop_position_m=env.stop_position_m
+                    policy_model, scale, policy_actions, include_stop_zone, delivery_case=env.delivery_case
                 )
                 return evaluate_policy(env, policy, eval_seeds)
 
@@ -515,7 +555,7 @@ def train_and_evaluate_ppo(
         "recent_stochastic_training": recent_training,
         "network_input_scale": scale.tolist(),
         "network_input_fields": observation_fields,
-        "training_cases": [asdict(case) for case in training_cases or [DeliveryCase()]],
+        "training_cases": [asdict(case) for case in training_cases or (evaluation_case,)],
         "training_case_counts": telemetry.case_counts,
         "model": str(model_path),
         "before_training": before_training,
@@ -534,6 +574,7 @@ def main() -> int:
     parser.add_argument("--plugin-dir", type=Path, default=DEFAULT_PLUGIN_DIR)
     parser.add_argument("--episodes", type=int, default=20)
     parser.add_argument("--eval-seed", type=int, default=1000)
+    parser.add_argument("--two-stop-bend", action="store_true", help="Use a 30 m bend with stops at 20 m and 60 m.")
     parser.add_argument("--train-seed", type=int, default=42)
     parser.add_argument("--ppo-steps", type=int, default=0, help="Train if nonzero. Use a multiple of 128.")
     parser.add_argument("--training-reward", choices=("terminal", "progress", "departure"), default="terminal")
@@ -568,6 +609,8 @@ def main() -> int:
         parser.error("training-case requires --ppo-steps")
     if args.training_case and not args.include_stop_zone:
         parser.error("training-case requires --include-stop-zone for goal-aware policy input")
+    if args.training_case and args.two_stop_bend:
+        parser.error("training-case defines single-stop tasks and cannot be combined with two-stop-bend")
     try:
         training_cases = tuple(DeliveryCase(*coords) for coords in args.training_case or ())
     except ValueError as error:
@@ -581,16 +624,19 @@ def main() -> int:
     report_dir = Path(mkdtemp(prefix="run-", dir=args.out_dir.resolve()))
     summary_path = report_dir / "summary.json"
     eval_seeds = list(range(args.eval_seed, args.eval_seed + args.episodes))
+    evaluation_case = TWO_STOP_BEND if args.two_stop_bend else DeliveryCase()
 
     def make_env(label: str) -> AfsimNeutralDeliveryEnv:
-        return AfsimNeutralDeliveryEnv(mission=args.mission, plugin_dir=args.plugin_dir, run_root=report_dir / label)
+        return AfsimNeutralDeliveryEnv(
+            mission=args.mission, plugin_dir=args.plugin_dir, run_root=report_dir / label, **asdict(evaluation_case)
+        )
 
     with make_env("rule") as env:
-        rule = evaluate_policy(env, rule_action, eval_seeds)
+        rule = evaluate_policy(env, partial(rule_action, delivery_case=evaluation_case), eval_seeds)
     rule_passed = rule["counts"]["delivered"] == args.episodes
     report = {
         "rule_passed": rule_passed,
-        "scenario": "fixed_delivery_route",
+        "scenario": "two_stop_bend" if args.two_stop_bend else "fixed_delivery_route",
         "evaluation_seeds": eval_seeds,
         "rule": rule,
         "ppo_requested_steps": args.ppo_steps,
