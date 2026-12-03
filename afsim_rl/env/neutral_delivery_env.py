@@ -1,0 +1,243 @@
+"""Gymnasium interface for the isolated AFSIM single-vehicle delivery task."""
+
+from __future__ import annotations
+
+import math
+import os
+import subprocess
+from dataclasses import dataclass
+from enum import IntEnum
+from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from afsim_rl.scenario.run_manager import EpisodeRun, ScenarioRunManager
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_MISSION = PROJECT_ROOT / "afsim2.9en" / "swdev" / "src" / "build" / "Release" / "mission.exe"
+DEFAULT_PLUGIN_DIR = PROJECT_ROOT / "workspace" / "neutral_delivery" / "plugin-build" / "Release"
+SCENARIO = PROJECT_ROOT / "scenarios" / "neutral_delivery" / "delivery_route.txt"
+STEP_SECONDS = 1.0
+STOP_POSITION_M = 40.0
+STOP_TOLERANCE_M = 1.0
+REQUIRED_STOP_SECONDS = 2
+ARRIVAL_TOLERANCE_M = 0.1
+STATIONARY_TOLERANCE = 0.01
+
+
+class DeliveryAction(IntEnum):
+    CONTINUE = 0
+    HOLD = 1
+    RESUME = 2
+
+
+@dataclass(frozen=True)
+class _Frame:
+    time: float
+    position: float
+    speed: float
+    remaining: float
+    holding: bool
+
+
+class _DeliveryMission:
+    """Own one local mission process and its line-based step exchange."""
+
+    def __init__(self, mission: Path, plugin_dir: Path, run: EpisodeRun, timeout: float):
+        self._run = run
+        self._timeout = timeout
+        self._incoming: Queue[str | None] = Queue()
+        with run.stderr_path.open("w", encoding="utf-8") as stderr:
+            self._process = subprocess.Popen(
+                [str(mission), "-es", str(run.scenario_path)],
+                cwd=run.directory,
+                env={**os.environ, "WSF_PLUGIN_PATH": str(plugin_dir)},
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=stderr,
+                encoding="utf-8",
+                errors="replace",
+            )
+        self._reader = Thread(target=self._read_stdout, name="neutral-delivery-stdout", daemon=True)
+        self._reader.start()
+
+    def _read_stdout(self) -> None:
+        assert self._process.stdout is not None
+        try:
+            with self._process.stdout as stdout, self._run.stdout_path.open("w", encoding="utf-8") as log:
+                for line in stdout:
+                    log.write(line)
+                    if line.startswith("NEUTRAL_DELIVERY "):
+                        log.flush()
+                        self._incoming.put(line.rstrip())
+        finally:
+            self._incoming.put(None)
+
+    def _error(self, message: str) -> RuntimeError:
+        return RuntimeError(f"{message}. Mission logs: {self._run.directory}")
+
+    def read_frame(self, step: int) -> _Frame:
+        try:
+            line = self._incoming.get(timeout=self._timeout)
+        except Empty as error:
+            raise self._error(f"Timed out waiting for delivery step {step}") from error
+        if line is None:
+            raise self._error(f"Mission ended before delivery step {step}")
+        if line.startswith("NEUTRAL_DELIVERY error "):
+            raise self._error(line.removeprefix("NEUTRAL_DELIVERY error "))
+
+        try:
+            _, kind, time, position, speed, remaining, holding = line.split()
+            values = tuple(float(item) for item in (time, position, speed, remaining))
+            if (
+                kind != "state"
+                or values[0] != step * STEP_SECONDS
+                or not all(math.isfinite(value) and value >= 0 for value in values)
+                or holding not in {"0", "1"}
+            ):
+                raise ValueError("unexpected observation")
+        except ValueError as error:
+            raise self._error(f"Invalid delivery frame {line!r}") from error
+        return _Frame(*values, holding == "1")
+
+    def step(self, action: DeliveryAction, step: int) -> _Frame:
+        assert self._process.stdin is not None
+        try:
+            self._process.stdin.write(f"{action.name}\n")
+            self._process.stdin.flush()
+        except OSError as error:
+            raise self._error(f"Could not send delivery action {action.name}") from error
+        return self.read_frame(step)
+
+    def close(self) -> None:
+        assert self._process.stdin is not None
+        try:
+            self._process.stdin.close()
+        except OSError:
+            pass
+        try:
+            self._process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+        self._reader.join()
+
+
+class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
+    """Complete a two-second stop at 40 m before reaching the route's endpoint.
+
+    Observation columns are position along the route in meters, speed in meters
+    per second, remaining distance in meters, holding flag, and verified stop seconds.
+    HOLD persists until RESUME. CONTINUE leaves the current motion state in place.
+    """
+
+    observation_fields = ("position_m", "speed_mps", "remaining_m", "holding", "stop_seconds")
+
+    def __init__(
+        self,
+        *,
+        mission: Path = DEFAULT_MISSION,
+        plugin_dir: Path = DEFAULT_PLUGIN_DIR,
+        run_root: Path | None = None,
+        max_steps: int = 30,
+        timeout: float = 10,
+    ) -> None:
+        if not isinstance(max_steps, int) or max_steps < 1:
+            raise ValueError("max_steps must be a positive integer")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be positive and finite")
+        self.action_space = spaces.Discrete(len(DeliveryAction))
+        self.observation_space = spaces.Box(
+            low=np.zeros(5, dtype=np.float32),
+            high=np.array([120, 30, 120, 1, REQUIRED_STOP_SECONDS], dtype=np.float32),
+        )
+        self.last_run: EpisodeRun | None = None
+        self._mission_path = mission.resolve()
+        self._plugin_dir = plugin_dir.resolve()
+        self._runs = ScenarioRunManager(
+            PROJECT_ROOT, SCENARIO, run_root or PROJECT_ROOT / "workspace" / "neutral_delivery" / "runs"
+        )
+        self._max_steps = max_steps
+        self._timeout = timeout
+        self._mission: _DeliveryMission | None = None
+        self._frame: _Frame | None = None
+
+    def reset(
+        self, *, seed: int | None = None, options: dict | None = None
+    ) -> tuple[np.ndarray, dict]:
+        super().reset(seed=seed)
+        self.close()
+        if not self._mission_path.is_file():
+            raise FileNotFoundError(f"AFSIM SDK mission executable is missing: {self._mission_path}")
+        if not (self._plugin_dir / "wsf_neutral_delivery.dll").is_file():
+            raise FileNotFoundError(f"Build the neutral delivery plugin in {self._plugin_dir}")
+
+        self._engine_seed = int(self.np_random.integers(1, 2**31 - 1))
+        self._step = 0
+        self._stop_seconds = 0
+        self.last_run = self._runs.create(self._engine_seed, self._max_steps, STEP_SECONDS)
+        try:
+            self._mission = _DeliveryMission(self._mission_path, self._plugin_dir, self.last_run, self._timeout)
+            self._frame = self._mission.read_frame(self._step)
+            return self._observation(self._frame), self._info(self._frame)
+        except BaseException:
+            self.close()
+            raise
+
+    def step(self, action: int) -> tuple[np.ndarray, float, bool, bool, dict]:
+        if self._mission is None or self._frame is None:
+            raise gym.error.ResetNeeded("Call reset() before stepping a delivery episode")
+        if not self.action_space.contains(action):
+            raise ValueError(f"Invalid delivery action: {action!r}")
+
+        self._step += 1
+        try:
+            frame = self._mission.step(DeliveryAction(int(action)), self._step)
+            if self._stop_seconds < REQUIRED_STOP_SECONDS:
+                stationary_at_stop = (
+                    frame.holding
+                    and frame.speed <= STATIONARY_TOLERANCE
+                    and abs(frame.position - self._frame.position) <= STATIONARY_TOLERANCE
+                    and abs(frame.position - STOP_POSITION_M) <= STOP_TOLERANCE_M
+                )
+                self._stop_seconds = self._stop_seconds + 1 if stationary_at_stop else 0
+            self._frame = frame
+            observation = self._observation(frame)
+        except BaseException:
+            self.close()
+            raise
+
+        terminated = frame.remaining <= ARRIVAL_TOLERANCE_M
+        truncated = self._step == self._max_steps and not terminated
+        info = self._info(frame)
+        reward = 0.0
+        if terminated or truncated:
+            reward = 1.0 if info["delivery_complete"] else -1.0
+            self.close()
+        return observation, reward, terminated, truncated, info
+
+    def _observation(self, frame: _Frame) -> np.ndarray:
+        observation = np.array(
+            [frame.position, frame.speed, frame.remaining, frame.holding, self._stop_seconds], dtype=np.float32
+        )
+        if not self.observation_space.contains(observation):
+            raise RuntimeError(f"Delivery observation is outside the fixture bounds: {observation}")
+        return observation
+
+    def _info(self, frame: _Frame) -> dict:
+        return {
+            "simulation_seconds": frame.time,
+            "engine_seed": self._engine_seed,
+            "delivery_complete": frame.remaining <= ARRIVAL_TOLERANCE_M
+            and self._stop_seconds == REQUIRED_STOP_SECONDS,
+        }
+
+    def close(self) -> None:
+        if self._mission is not None:
+            self._mission.close()
+            self._mission = None
+        self._frame = None

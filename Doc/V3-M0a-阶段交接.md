@@ -396,6 +396,23 @@ cmake --build workspace/v3_m0a/auxdata-probe-build --config Release
 
 本次使用 `--early-release` 复现了已知引擎限制，验收返回退出码 2，唯一失败项为 `early_release_starts_from_hold_point`。 [直接解除复跑摘要](../workspace/v3_m0a/neutral-behavior/early-release-sx62dkx3/summary.json)
 
+### 单车定点停留 Gym 闭环
+
+`AfsimNeutralDeliveryEnv` 在每次 `reset()` 时启动一个隔离的 SDK Release 进程。`step()` 通过标准输入发送 `CONTINUE`、`HOLD` 或 `RESUME`，引擎推进 1 个仿真秒后返回位置、速度、剩余距离和停留状态。停留会持续到显式恢复巡航。
+
+固定任务在距起点 40 ± 1 米处要求连续停留 2 秒，再行驶到终点。满足停留要求并到达终点得 +1，跳过停留或超时得 −1。固定种子验收比较两次 Gym 轨迹和一条不停留的参考轨迹，检查停留期间的位置、恢复时的位移连续性和终局结果。
+
+在仓库根目录使用与本地 AFSIM SDK 匹配的编译器构建。以下命令针对当前的 Visual Studio 2019 x64 SDK。
+
+```powershell
+cmake -S cpp_plugin/neutral_delivery -B workspace/neutral_delivery/plugin-build -G 'Visual Studio 16 2019' -A x64
+cmake --build workspace/neutral_delivery/plugin-build --config Release
+.\.venv\Scripts\python.exe -m tools.check_neutral_delivery --seed 42
+.\.venv\Scripts\python.exe -m pytest tests/test_neutral_delivery_env.py -q
+```
+
+验收工具打印摘要路径。摘要记录两次固定轨迹、参考轨迹和各次运行的原始日志目录。pytest 的实机测试需要 SDK 的 `mission.exe` 和上述插件 DLL。
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)

@@ -1,0 +1,19 @@
+# Single unarmed delivery vehicle on a straight route.
+end_time 31 sec
+multi_threading false
+random_seed 1
+
+platform_type NEUTRAL_DELIVERY_VEHICLE WSF_PLATFORM
+   mover WSF_GROUND_MOVER
+      update_interval 0.1 sec
+      maximum_speed 30 m/s
+      at_end_of_path stop
+   end_mover
+end_platform_type
+
+platform NEUTRAL_DELIVERY_VAN NEUTRAL_DELIVERY_VEHICLE
+   route
+      position 39.000000n 1.000000e speed 20 m/s
+      position 39.001000n 1.000000e speed 20 m/s
+   end_route
+end_platform
