@@ -1,3 +1,4 @@
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <locale>
@@ -5,6 +6,9 @@
 #include <sstream>
 #include <string>
 
+#include "UtEllipsoidalEarth.hpp"
+#include "UtSphericalEarth.hpp"
+#include "UtVec3.hpp"
 #include "WsfApplication.hpp"
 #include "WsfApplicationExtension.hpp"
 #include "WsfEvent.hpp"
@@ -22,6 +26,20 @@ constexpr const char* kExtension = "wsf_neutral_delivery";
 constexpr const char* kVehicleName = "NEUTRAL_DELIVERY_VAN";
 constexpr double kStepSeconds = 1.0;
 constexpr double kCruiseSpeedMps = 20.0;
+
+double GroundRange(const WsfGeoPoint& first, const WsfGeoPoint& second)
+{
+    double firstWcs[3], secondWcs[3];
+    double firstSpherical[3], secondSpherical[3], cross[3];
+    first.GetLocationWCS(firstWcs);
+    second.GetLocationWCS(secondWcs);
+    UtEllipsoidalEarth::ConvertEllipsoidalToSpherical(firstWcs, firstSpherical);
+    UtEllipsoidalEarth::ConvertEllipsoidalToSpherical(secondWcs, secondSpherical);
+    UtVec3d::CrossProduct(cross, firstSpherical, secondSpherical);
+    // atan2 retains the small angle near arrival, where acos(dot / norms) loses precision.
+    return UtSphericalEarth::cEARTH_RADIUS *
+           std::atan2(UtVec3d::Magnitude(cross), UtVec3d::DotProduct(firstSpherical, secondSpherical));
+}
 
 class DeliverySimulation final : public WsfSimulationExtension
 {
@@ -68,8 +86,8 @@ class DeliverySimulation final : public WsfSimulationExtension
         std::ostringstream line;
         line.imbue(std::locale::classic());
         line << std::setprecision(15) << "NEUTRAL_DELIVERY state " << time << ' '
-             << mOrigin.GroundRangeTo(location) << ' ' << vehicle->GetSpeed() << ' '
-             << mDestination.GroundRangeTo(location) << ' ' << mHolding;
+             << GroundRange(mOrigin, location) << ' ' << vehicle->GetSpeed() << ' '
+             << GroundRange(mDestination, location) << ' ' << mHolding;
         std::cout << line.str() << std::endl;
 
         std::string action;

@@ -1,13 +1,17 @@
+from functools import partial
+
+import numpy as np
 import pytest
 
 from afsim_rl.env.neutral_delivery_env import (
     DEFAULT_MISSION,
     DEFAULT_PLUGIN_DIR,
+    DEFAULT_ROUTE_LENGTH_M,
     SCENARIO,
     AfsimNeutralDeliveryEnv,
     render_delivery_route,
 )
-from tools.benchmark_neutral_delivery import evaluate_policy, rule_action
+from tools.benchmark_neutral_delivery import delivery_policy_observation, evaluate_policy, rule_action
 from tools.evaluate_neutral_delivery_routes import LENGTH_TOLERANCE_M
 
 
@@ -38,5 +42,31 @@ def test_unseen_route_length_and_rule_delivery_in_afsim(tmp_path, length_m):
         result = evaluate_policy(env, rule_action, [2000])
     episode, = result["episodes"]
     assert episode["route_length_m"] == pytest.approx(length_m, abs=LENGTH_TOLERANCE_M)
+    assert episode["stop_seconds"] == 2
+    assert episode["outcome"] == "delivered"
+
+
+def test_frozen_policy_stop_zone_uses_the_case_target():
+    observation = np.array([20.03, 20, 91.09, 0, 0], dtype=np.float32)
+    scale = np.array([120, 30, 120, 1, 2], dtype=np.float32)
+    original = delivery_policy_observation(observation, scale, True)
+    relocated = delivery_policy_observation(observation, scale, True, stop_position_m=20)
+    np.testing.assert_array_equal(original[:-1], relocated[:-1])
+    assert original[-1] == 0
+    assert relocated[-1] == 1
+
+
+@pytest.mark.skipif(
+    not (DEFAULT_MISSION.is_file() and (DEFAULT_PLUGIN_DIR / "wsf_neutral_delivery.dll").is_file()),
+    reason="AFSIM SDK mission and the neutral delivery Release plugin are required",
+)
+@pytest.mark.parametrize("stop_position_m", [20.0, 60.0])
+def test_unseen_stop_position_and_rule_delivery_in_afsim(tmp_path, stop_position_m):
+    with AfsimNeutralDeliveryEnv(run_root=tmp_path, stop_position_m=stop_position_m) as env:
+        result = evaluate_policy(env, partial(rule_action, stop_position_m=stop_position_m), [3000])
+    episode, = result["episodes"]
+    assert episode["route_length_m"] == pytest.approx(DEFAULT_ROUTE_LENGTH_M, abs=LENGTH_TOLERANCE_M)
+    assert episode["target_stop_position_m"] == stop_position_m
+    assert episode["verified_stop_position_m"] == pytest.approx(stop_position_m, abs=1)
     assert episode["stop_seconds"] == 2
     assert episode["outcome"] == "delivered"

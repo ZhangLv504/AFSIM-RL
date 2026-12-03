@@ -74,21 +74,34 @@ class DeliveryPhaseControl(gym.Wrapper):
         return result
 
 
-def is_in_stop_zone(position: float) -> bool:
-    return abs(position - STOP_POSITION_M) <= STOP_TOLERANCE_M
+def is_in_stop_zone(position: float, stop_position_m: float = STOP_POSITION_M) -> bool:
+    return abs(position - stop_position_m) <= STOP_TOLERANCE_M
 
 
-def delivery_policy_observation(observation: np.ndarray, scale: np.ndarray, include_stop_zone: bool) -> np.ndarray:
+def delivery_policy_observation(
+    observation: np.ndarray,
+    scale: np.ndarray,
+    include_stop_zone: bool,
+    *,
+    stop_position_m: float = STOP_POSITION_M,
+) -> np.ndarray:
     normalized = observation / scale
     if include_stop_zone:
-        at_stop = np.float32(is_in_stop_zone(float(observation[POSITION_INDEX])))
+        at_stop = np.float32(is_in_stop_zone(float(observation[POSITION_INDEX]), stop_position_m))
         return np.append(normalized, at_stop)
     return normalized
 
 
-def deterministic_ppo_policy(model: PPO, scale: np.ndarray, policy_actions: str, include_stop_zone: bool) -> Policy:
+def deterministic_ppo_policy(
+    model: PPO,
+    scale: np.ndarray,
+    policy_actions: str,
+    include_stop_zone: bool,
+    *,
+    stop_position_m: float = STOP_POSITION_M,
+) -> Policy:
     def predict(observation: np.ndarray) -> int:
-        features = delivery_policy_observation(observation, scale, include_stop_zone)
+        features = delivery_policy_observation(observation, scale, include_stop_zone, stop_position_m=stop_position_m)
         action, _ = model.predict(features, deterministic=True)
         index = int(action.item())
         if policy_actions == "phase":
@@ -98,9 +111,9 @@ def deterministic_ppo_policy(model: PPO, scale: np.ndarray, policy_actions: str,
     return predict
 
 
-def rule_action(observation: np.ndarray) -> DeliveryAction:
+def rule_action(observation: np.ndarray, *, stop_position_m: float = STOP_POSITION_M) -> DeliveryAction:
     position, _, _, holding, stop_seconds = observation
-    in_stop_zone = is_in_stop_zone(float(position))
+    in_stop_zone = is_in_stop_zone(float(position), stop_position_m)
     stop_complete = stop_seconds >= REQUIRED_STOP_SECONDS
     if holding and (stop_complete or not in_stop_zone):
         return DeliveryAction.RESUME
@@ -112,9 +125,10 @@ def rule_action(observation: np.ndarray) -> DeliveryAction:
 class DeliveryProgressReward(gym.Wrapper):
     """Add step feedback during training while keeping evaluation rewards unchanged."""
 
-    def __init__(self, env: gym.Env, *, credit_departure: bool = False):
+    def __init__(self, env: AfsimNeutralDeliveryEnv, *, credit_departure: bool = False):
         super().__init__(env)
         self._credit_departure = credit_departure
+        self._stop_position_m = env.stop_position_m
 
     def stop_credit(self, observation: np.ndarray) -> float:
         dwell = float(observation[STOP_SECONDS_INDEX])
@@ -124,7 +138,7 @@ class DeliveryProgressReward(gym.Wrapper):
         # The second half of the credit is earned only once the vehicle leaves the stop.
         departed = (
             dwell >= REQUIRED_STOP_SECONDS
-            and observation[POSITION_INDEX] > STOP_POSITION_M + STOP_TOLERANCE_M
+            and observation[POSITION_INDEX] > self._stop_position_m + STOP_TOLERANCE_M
         )
         return 0.125 * dwell + (0.25 if departed else 0.0)
 
@@ -149,11 +163,17 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
         assert env.last_run is not None
         actions = []
         episode_reward = 0.0
+        first_hold_position_m = None
+        verified_stop_position_m = None
         while True:
             action = DeliveryAction(policy(observation))
             actions.append(action.name)
+            if action == DeliveryAction.HOLD and first_hold_position_m is None:
+                first_hold_position_m = float(observation[POSITION_INDEX])
             observation, reward, terminated, truncated, info = env.step(action)
             episode_reward += reward
+            if observation[STOP_SECONDS_INDEX] >= REQUIRED_STOP_SECONDS and verified_stop_position_m is None:
+                verified_stop_position_m = float(observation[POSITION_INDEX])
             if terminated or truncated:
                 break
         if truncated:
@@ -165,6 +185,9 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
                 "seed": seed,
                 "engine_seed": info["engine_seed"],
                 "route_length_m": route_length_m,
+                "target_stop_position_m": env.stop_position_m,
+                "first_hold_position_m": first_hold_position_m,
+                "verified_stop_position_m": verified_stop_position_m,
                 "outcome": outcome,
                 "reward": episode_reward,
                 "steps": len(actions),
@@ -194,7 +217,7 @@ def collect_rule_demonstrations(
     labels = []
 
     def record_action(observation: np.ndarray) -> DeliveryAction:
-        action = rule_action(observation)
+        action = rule_action(observation, stop_position_m=env.stop_position_m)
         observations.append(observation.copy())
         if policy_actions == "phase":
             labels.append(int(action != DeliveryAction.CONTINUE))
@@ -258,7 +281,9 @@ def train_and_evaluate_ppo(
         scale = raw_training_env.observation_space.high
 
         def normalized(observation: np.ndarray) -> np.ndarray:
-            return delivery_policy_observation(observation, scale, include_stop_zone)
+            return delivery_policy_observation(
+                observation, scale, include_stop_zone, stop_position_m=raw_training_env.stop_position_m
+            )
 
         observation_fields = raw_training_env.observation_fields
         if include_stop_zone:
@@ -281,8 +306,10 @@ def train_and_evaluate_ppo(
         )
 
         def evaluate_model(policy_model: PPO, label: str) -> dict:
-            policy = deterministic_ppo_policy(policy_model, scale, policy_actions, include_stop_zone)
             with make_env(label) as env:
+                policy = deterministic_ppo_policy(
+                    policy_model, scale, policy_actions, include_stop_zone, stop_position_m=env.stop_position_m
+                )
                 return evaluate_policy(env, policy, eval_seeds)
 
         before_training = evaluate_model(model, "ppo-before-training")

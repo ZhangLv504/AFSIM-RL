@@ -30,6 +30,7 @@ STATIONARY_TOLERANCE = 0.01
 MIN_ROUTE_LENGTH_M = 60.0
 MAX_ROUTE_LENGTH_M = 119.0
 METERS_PER_LATITUDE_DEGREE = 111_120.0
+DEFAULT_ROUTE_LENGTH_M = 111.12
 
 
 def render_delivery_route(length_m: float) -> str:
@@ -143,7 +144,7 @@ class _DeliveryMission:
 
 
 class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
-    """Complete a two-second stop at 40 m before reaching the route's endpoint.
+    """Complete a two-second stop at the specified position before reaching the endpoint.
 
     Observation columns are position along the route in meters, speed in meters
     per second, remaining distance in meters, holding flag, and verified stop seconds.
@@ -159,6 +160,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         plugin_dir: Path = DEFAULT_PLUGIN_DIR,
         run_root: Path | None = None,
         route_length_m: float | None = None,
+        stop_position_m: float = STOP_POSITION_M,
         max_steps: int = 30,
         timeout: float = 10,
     ) -> None:
@@ -166,6 +168,9 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
             raise ValueError("max_steps must be a positive integer")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be positive and finite")
+        length_m = DEFAULT_ROUTE_LENGTH_M if route_length_m is None else route_length_m
+        if not STOP_TOLERANCE_M < stop_position_m < length_m - STOP_TOLERANCE_M:
+            raise ValueError("The delivery stop zone must be strictly inside the route")
         self.action_space = spaces.Discrete(len(DeliveryAction))
         self.observation_space = spaces.Box(
             low=np.zeros(5, dtype=np.float32),
@@ -175,6 +180,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         self._mission_path = mission.resolve()
         self._plugin_dir = plugin_dir.resolve()
         self._route_template = None if route_length_m is None else render_delivery_route(route_length_m)
+        self._stop_position_m = stop_position_m
         self._runs = ScenarioRunManager(
             PROJECT_ROOT, SCENARIO, run_root or PROJECT_ROOT / "workspace" / "neutral_delivery" / "runs"
         )
@@ -182,6 +188,10 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         self._timeout = timeout
         self._mission: _DeliveryMission | None = None
         self._frame: _Frame | None = None
+
+    @property
+    def stop_position_m(self) -> float:
+        return self._stop_position_m
 
     def reset(
         self, *, seed: int | None = None, options: dict | None = None
@@ -221,7 +231,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
                     frame.holding
                     and frame.speed <= STATIONARY_TOLERANCE
                     and abs(frame.position - self._frame.position) <= STATIONARY_TOLERANCE
-                    and abs(frame.position - STOP_POSITION_M) <= STOP_TOLERANCE_M
+                    and abs(frame.position - self.stop_position_m) <= STOP_TOLERANCE_M
                 )
                 self._stop_seconds = self._stop_seconds + 1 if stationary_at_stop else 0
             self._frame = frame

@@ -470,6 +470,18 @@ PPO 使用单独的训练环境，归一化观测后送入网络。默认的 `te
 
 原路线和三条未见长度上，规则和两个冻结模型分别都做到 20/20 送达。80、95、118 米三条路线的送达时间分别为 6、7、8 仿真秒，240 局均停满两秒，模型文件哈希一致。当前证据覆盖直线长度变化，尚未覆盖停留区位置、速度或路线形状变化。 [完整对照摘要](../workspace/neutral_delivery/route-evaluation/run-nl98iduk/summary.json)
 
+#### 冻结权重的停车点位置对照
+
+`--stop-m` 固定原路线长度，仅移动停留区。模型已有的 `in_stop_zone` 输入按当前停留区计算，停车成功也由环境按同一个目标位置判定。检查点和原始任务奖励沿用路线长度对照。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.evaluate_neutral_delivery_routes --benchmark-report workspace/neutral_delivery/benchmark/run-phxx9qgt/summary.json --benchmark-report workspace/neutral_delivery/benchmark/run-mb2ommjt/summary.json --stop-m 20 60 --episodes 20 --eval-seed 3000
+```
+
+20、40、60 米三个停车点上，规则基线和两个冻结模型分别各 20/20 送达，均用时 8 个仿真秒。三处实测停留位置分别约为 20.03、40.06、60.08 米，全部停满两秒。评估前后的检查点哈希一致。 [停车点对照摘要](../workspace/neutral_delivery/route-evaluation/run-1fohhgie/summary.json)
+
+首轮新停车点验收发现车辆在终点停止后，SDK 距离接口仍可能报约 0.134 米。无武装插件将近距离角度计算改为使用向量叉积和点积的 `atan2`，保留 0.1 米到达门槛。重新构建 Release 后，原固定轨迹与路线长度冒烟复验均通过。
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)
