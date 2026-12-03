@@ -232,6 +232,7 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
             if action == DeliveryAction.HOLD and first_hold_position_m is None:
                 first_hold_position_m = float(observation[POSITION_INDEX])
             resuming = action == DeliveryAction.RESUME and bool(observation[HOLDING_INDEX])
+            resuming_after_stop = resuming and observation[STOP_SECONDS_INDEX] == REQUIRED_STOP_SECONDS
             observation, reward, terminated, truncated, info = env.step(action)
             episode_reward += reward
             position = float(observation[POSITION_INDEX])
@@ -239,6 +240,8 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
             previous_position = position
             if resuming and first_resume_speed_mps is None:
                 first_resume_speed_mps = float(observation[SPEED_INDEX])
+            if resuming_after_stop:
+                verified_stops[-1].setdefault("resume_speed_mps", float(observation[SPEED_INDEX]))
             if (
                 observation[STOP_SECONDS_INDEX] == REQUIRED_STOP_SECONDS
                 and active_stop_index(observation) == len(verified_stops)

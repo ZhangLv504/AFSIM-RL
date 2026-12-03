@@ -124,6 +124,7 @@ def test_two_stop_rule_verifies_each_station_once_even_with_extra_dwell(tmp_path
     assert [first["position_m"], second["position_m"]] == pytest.approx([20, 60], abs=1)
     assert [first["stop_seconds"], second["stop_seconds"]] == [2, 2]
     assert [first["completed_at_s"], second["completed_at_s"]] == [3, 8]
+    assert [first["resume_speed_mps"], second["resume_speed_mps"]] == pytest.approx([20, 20])
     assert episode["steps"] == 11
 
 

@@ -14,7 +14,7 @@ from afsim_rl.env.neutral_delivery_env import (
     render_delivery_route,
 )
 from tools.benchmark_neutral_delivery import DeliveryCaseSchedule, delivery_policy_observation, evaluate_policy, rule_action
-from tools.evaluate_neutral_delivery_routes import LENGTH_TOLERANCE_M, same_delivery_case
+from tools.evaluate_neutral_delivery_routes import LENGTH_TOLERANCE_M, matches_stop_trace, same_delivery_case
 
 
 @pytest.mark.parametrize("length_m", [40, 120, float("nan")])
@@ -84,6 +84,18 @@ def test_holdout_identity_uses_route_stop_and_speed():
     assert not same_delivery_case(training, DeliveryCase(80, 20, bend_at_m=30))
     assert not same_delivery_case(training, DeliveryCase(80, 20, second_stop_position_m=60))
     assert same_delivery_case(DeliveryCase(), DeliveryCase(DEFAULT_ROUTE_LENGTH_M, 40))
+
+
+def test_two_stop_trace_checks_order_and_requires_both_stops_for_delivery():
+    targets = (20, 80)
+    first = {"target_m": 20, "position_m": 20.03, "stop_seconds": 2, "completed_at_s": 3}
+    second = {"target_m": 80, "position_m": 79.94, "stop_seconds": 2, "completed_at_s": 8}
+    episode = {"target_stop_positions_m": targets, "outcome": "delivered", "verified_stops": [first, second]}
+    assert matches_stop_trace(episode, targets)
+    assert not matches_stop_trace({**episode, "verified_stops": [first]}, targets)
+    assert not matches_stop_trace({**episode, "verified_stops": [second, first]}, targets)
+    assert not matches_stop_trace({**episode, "verified_stops": [first, {**second, "stop_seconds": 1}]}, targets)
+    assert matches_stop_trace({**episode, "outcome": "missed_stop", "verified_stops": [first]}, targets)
 
 
 @pytest.mark.skipif(

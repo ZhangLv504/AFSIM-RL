@@ -566,6 +566,26 @@ cmake --build workspace/neutral_delivery/plugin-build --config Release
 
 种子 42 的初始 PPO 评估为 0/20。用种子 8020–8027 采集 8 局规则示范，共 80 个样本。模仿训练后的模型和 4 实例采样 2,048 步微调后的模型从磁盘重载后，使用确定性动作在评估种子 8000–8019 上分别 20/20 送达，均用时 10 秒。此次评估覆盖同一条双站路线和一个训练初始化。[训练对照摘要](../workspace/neutral_delivery/benchmark/run-7_pecfhz/summary.json)
 
+#### 冻结双站模型的单因素留出对照
+
+评估重载上述 PPO，使用确定性动作。各组先复跑原双站路线，再单独改变总长、第二站位置或巡航速度。规则和 PPO 在每个工况使用相同的评估种子 8200–8219。评估逐站核对有效停留的位置、顺序和时间，记录两次恢复速度，并复核权重文件哈希。
+
+```powershell
+$dualStopReport = 'workspace/neutral_delivery/benchmark/run-7_pecfhz/summary.json'
+.\.venv\Scripts\python.exe -m tools.evaluate_neutral_delivery_routes --benchmark-report $dualStopReport --two-stop-bend --route-m 95 --episodes 20 --eval-seed 8200
+.\.venv\Scripts\python.exe -m tools.evaluate_neutral_delivery_routes --benchmark-report $dualStopReport --two-stop-bend --second-stop-m 80 --episodes 20 --eval-seed 8200
+.\.venv\Scripts\python.exe -m tools.evaluate_neutral_delivery_routes --benchmark-report $dualStopReport --two-stop-bend --speed-mps 10 --episodes 20 --eval-seed 8200
+```
+
+| 工况 | 规则送达 | PPO 送达 | 两站实测位置 | 用时 | 摘要 |
+|---|---:|---:|---|---:|---|
+| 原路线 | 20/20 | 20/20 | 20.03 米、59.96 米 | 10 秒 | 同各组对照报告 |
+| 路线缩短至 95 米 | 20/20 | 20/20 | 20.03 米、59.96 米 | 9 秒 | [长度对照](../workspace/neutral_delivery/route-evaluation/run-1tmn3y33/summary.json) |
+| 第二站移至 80 米 | 20/20 | 20/20 | 20.03 米、79.91 米 | 10 秒 | [站点对照](../workspace/neutral_delivery/route-evaluation/run-tpnqmzjo/summary.json) |
+| 巡航降至 10 m/s | 20/20 | 20/20 | 20.03 米、59.96 米 | 16 秒 | [速度对照](../workspace/neutral_delivery/route-evaluation/run-4tg7ulq1/summary.json) |
+
+三个留出工况中，规则和 PPO 的 120 局均依次在两个站点各停满两秒。长度组和站点组的两次恢复速度均为 20 m/s，低速组均为 10 m/s。各组评估前后的权重哈希一致。这轮证据覆盖一份权重在三个单因素变化下的表现。
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)
