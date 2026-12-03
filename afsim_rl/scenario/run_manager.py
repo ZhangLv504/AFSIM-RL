@@ -48,13 +48,20 @@ class ScenarioRunManager:
         self.run_root = (run_root or self.project_root / "workspace" / "runs").resolve()
         self.init_profile = init_profile
 
-    def create(self, seed: int, max_steps: int, step_interval: float) -> EpisodeRun:
+    def create(
+        self,
+        seed: int,
+        max_steps: int,
+        step_interval: float,
+        *,
+        template_text: str | None = None,
+    ) -> EpisodeRun:
         if max_steps <= 0:
             raise ValueError("max_steps must be positive")
         if step_interval <= 0:
             raise ValueError("step_interval must be positive")
 
-        text = self.template_path.read_text(encoding="utf-8")
+        text = self.template_path.read_text(encoding="utf-8") if template_text is None else template_text
         # AFSIM 要求 random_seed > 0；调用方用 0 表示“未指定种子”。
         seed_value = max(1, int(seed))
         text, seed_count = re.subn(

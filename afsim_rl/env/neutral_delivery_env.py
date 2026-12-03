@@ -27,6 +27,21 @@ STOP_TOLERANCE_M = 1.0
 REQUIRED_STOP_SECONDS = 2
 ARRIVAL_TOLERANCE_M = 0.1
 STATIONARY_TOLERANCE = 0.01
+MIN_ROUTE_LENGTH_M = 60.0
+MAX_ROUTE_LENGTH_M = 119.0
+METERS_PER_LATITUDE_DEGREE = 111_120.0
+
+
+def render_delivery_route(length_m: float) -> str:
+    if not MIN_ROUTE_LENGTH_M <= length_m <= MAX_ROUTE_LENGTH_M:
+        raise ValueError(f"Neutral delivery route length must be within {MIN_ROUTE_LENGTH_M:g}–{MAX_ROUTE_LENGTH_M:g} m")
+
+    template = SCENARIO.read_text(encoding="utf-8")
+    endpoint = "position 39.001000n 1.000000e"
+    if template.count(endpoint) != 1:
+        raise ValueError(f"Expected one delivery endpoint in {SCENARIO}")
+    latitude = 39.0 + length_m / METERS_PER_LATITUDE_DEGREE
+    return template.replace(endpoint, f"position {latitude:.9f}n 1.000000e")
 
 
 class DeliveryAction(IntEnum):
@@ -143,6 +158,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         mission: Path = DEFAULT_MISSION,
         plugin_dir: Path = DEFAULT_PLUGIN_DIR,
         run_root: Path | None = None,
+        route_length_m: float | None = None,
         max_steps: int = 30,
         timeout: float = 10,
     ) -> None:
@@ -158,6 +174,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         self.last_run: EpisodeRun | None = None
         self._mission_path = mission.resolve()
         self._plugin_dir = plugin_dir.resolve()
+        self._route_template = None if route_length_m is None else render_delivery_route(route_length_m)
         self._runs = ScenarioRunManager(
             PROJECT_ROOT, SCENARIO, run_root or PROJECT_ROOT / "workspace" / "neutral_delivery" / "runs"
         )
@@ -179,7 +196,9 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         self._engine_seed = int(self.np_random.integers(1, 2**31 - 1))
         self._step = 0
         self._stop_seconds = 0
-        self.last_run = self._runs.create(self._engine_seed, self._max_steps, STEP_SECONDS)
+        self.last_run = self._runs.create(
+            self._engine_seed, self._max_steps, STEP_SECONDS, template_text=self._route_template
+        )
         try:
             self._mission = _DeliveryMission(self._mission_path, self._plugin_dir, self.last_run, self._timeout)
             self._frame = self._mission.read_frame(self._step)

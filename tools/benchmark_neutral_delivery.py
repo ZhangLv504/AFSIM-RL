@@ -27,6 +27,7 @@ from afsim_rl.env.neutral_delivery_env import (
 )
 
 if TYPE_CHECKING:
+    from stable_baselines3 import PPO
     from stable_baselines3.common.policies import ActorCriticPolicy
 
 Policy = Callable[[np.ndarray], int]
@@ -35,6 +36,7 @@ IMITATION_EPOCHS = 256
 IMITATION_LEARNING_RATE = 0.003
 HOLDING_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("holding")
 POSITION_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("position_m")
+REMAINING_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("remaining_m")
 STOP_SECONDS_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("stop_seconds")
 
 
@@ -84,6 +86,18 @@ def delivery_policy_observation(observation: np.ndarray, scale: np.ndarray, incl
     return normalized
 
 
+def deterministic_ppo_policy(model: PPO, scale: np.ndarray, policy_actions: str, include_stop_zone: bool) -> Policy:
+    def predict(observation: np.ndarray) -> int:
+        features = delivery_policy_observation(observation, scale, include_stop_zone)
+        action, _ = model.predict(features, deterministic=True)
+        index = int(action.item())
+        if policy_actions == "phase":
+            return phase_delivery_action(index, bool(observation[HOLDING_INDEX]))
+        return index
+
+    return predict
+
+
 def rule_action(observation: np.ndarray) -> DeliveryAction:
     position, _, _, holding, stop_seconds = observation
     in_stop_zone = is_in_stop_zone(float(position))
@@ -131,6 +145,7 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
     episodes = []
     for seed in seeds:
         observation, _ = env.reset(seed=seed)
+        route_length_m = float(observation[REMAINING_INDEX])
         assert env.last_run is not None
         actions = []
         episode_reward = 0.0
@@ -149,6 +164,7 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
             {
                 "seed": seed,
                 "engine_seed": info["engine_seed"],
+                "route_length_m": route_length_m,
                 "outcome": outcome,
                 "reward": episode_reward,
                 "steps": len(actions),
@@ -265,15 +281,9 @@ def train_and_evaluate_ppo(
         )
 
         def evaluate_model(policy_model: PPO, label: str) -> dict:
-            def ppo_action(observation: np.ndarray) -> int:
-                action, _ = policy_model.predict(normalized(observation), deterministic=True)
-                index = int(action.item())
-                if policy_actions == "phase":
-                    return phase_delivery_action(index, bool(observation[HOLDING_INDEX]))
-                return index
-
+            policy = deterministic_ppo_policy(policy_model, scale, policy_actions, include_stop_zone)
             with make_env(label) as env:
-                return evaluate_policy(env, ppo_action, eval_seeds)
+                return evaluate_policy(env, policy, eval_seeds)
 
         before_training = evaluate_model(model, "ppo-before-training")
         print(f"PPO before training: {before_training['counts']}", flush=True)

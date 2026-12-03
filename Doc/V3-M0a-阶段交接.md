@@ -460,6 +460,16 @@ PPO 使用单独的训练环境，归一化观测后送入网络。默认的 `te
 
 本次两个初始化的未训练模型均为 0/20。模仿模型重载后均为 20/20，经过 2,048 步 PPO 微调并重载后仍为 20/20，平均 8 个仿真秒。示范种子为 1020–1027，评估种子为 1000–1019。这轮验证覆盖固定路线上的模仿与微调，结果未覆盖新路线。另以原生三动作模式做了 128 步冒烟测试，模仿后与微调后均为 2/2。 [种子 42 摘要](../workspace/neutral_delivery/benchmark/run-phxx9qgt/summary.json) · [种子 43 摘要](../workspace/neutral_delivery/benchmark/run-mb2ommjt/summary.json)
 
+#### 冻结权重的路线长度对照
+
+评估工具从训练报告所在目录加载 `ppo.zip`，核对动作模式和观测字段。它先复跑原长约 111.12 米的直线，再只移动终点，生成 80、95、118 米三种训练未使用的长度。停车要求为距起点 40 ± 1 米处连续停留两秒。规则策略和冻结 PPO 使用同一组评估种子 2000–2019，PPO 全程使用确定性动作。工具记录引擎实测长度和评估前后的检查点 SHA-256。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.evaluate_neutral_delivery_routes --benchmark-report workspace/neutral_delivery/benchmark/run-phxx9qgt/summary.json --benchmark-report workspace/neutral_delivery/benchmark/run-mb2ommjt/summary.json --route-m 80 95 118 --episodes 20 --eval-seed 2000
+```
+
+原路线和三条未见长度上，规则和两个冻结模型分别都做到 20/20 送达。80、95、118 米三条路线的送达时间分别为 6、7、8 仿真秒，240 局均停满两秒，模型文件哈希一致。当前证据覆盖直线长度变化，尚未覆盖停留区位置、速度或路线形状变化。 [完整对照摘要](../workspace/neutral_delivery/route-evaluation/run-nl98iduk/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)
