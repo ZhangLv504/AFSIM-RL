@@ -426,6 +426,28 @@ PPO 使用单独的训练环境，归一化观测后送入网络。默认的 `te
 
 本次规则基线 20/20 送达，平均 8 秒。PPO 用原始奖励训练 2,048 步后，确定性评估 20 局全部超时。改用过程反馈训练 2,048 步后，确定性评估 20 局全部漏停。过程反馈训练到 8,192 步后，最近 100 局训练采样送达 59 局，重载同一模型后以随机动作另评 20 局送达 11 局。确定性评估仍 20 局全部超时，轨迹显示停满后持续选择 `CONTINUE`，车辆未恢复巡航。[8,192 步评估摘要](../workspace/neutral_delivery/benchmark/run-kt8zfqes/summary.json)
 
+#### 按行驶与停留状态解释动作
+
+`--policy-actions phase` 将 PPO 输出换成 `MAINTAIN` 和 `SWITCH`。维持状态对应 `CONTINUE`。切换状态在行驶时对应 `HOLD`，在停留时对应 `RESUME`。映射只读取当前停留状态，停留位置和恢复时机仍由模型选择。默认模式 `native` 继续使用原来的三个动作。规则基线和模型评估都执行原始 Gym 任务并保留实际发给引擎的动作记录。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --episodes 20 --ppo-steps 8192 --training-reward progress --policy-actions phase
+```
+
+`--include-stop-zone` 在 PPO 的归一化观测后追加一位，表示当前位置是否在 40 ± 1 米的停留区，保留基础 Gym 观测和任务奖励。训练和重载评估使用相同的动作映射和观测转换。摘要记录模型的输入字段和动作模式。
+
+在相同的 8,192 步预算和过程奖励下，只更换动作映射的两个训练种子（42 和 43）都在确定性评估中得到 0/20，车辆停在起点。给种子 42 增加停留区观测后，车辆在正确位置停了两秒，仍持续选择 `CONTINUE` 直到超时。
+
+`departure` 训练奖励把原有停留奖励的一半推迟到有效停满并驶出停留区后发放。这份奖励按状态差值计算，继续等候或在之后的路段反复停车不会再次发放。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --episodes 20 --ppo-steps 8192 --training-reward departure --policy-actions phase --include-stop-zone
+```
+
+加入驶离奖励后，训练种子 42 和 43 的最近 100 局采样分别送达 70 和 93 局。两份权重重载后做确定性评估仍为 0/20，车辆都在正确位置停满两秒后超时。用训练种子 43 的冻结权重和动作采样种子 1043 评估，同一组 20 局全部送达。模型在停满两秒的观测上给恢复动作的概率为 39.37%，因此确定性选择仍会维持停留。[种子 42 摘要](../workspace/neutral_delivery/benchmark/run-xqjel4v8/summary.json) · [种子 43 摘要](../workspace/neutral_delivery/benchmark/run-l4raqyd0/summary.json)
+
+用训练种子 42 的权重做单局诊断，只在停满后替换一次动作，发出 `RESUME`。模型随后自行完成剩余路线，整局用时 8 秒。这局仅用于验证恢复后的行驶能力，不计入模型评估。
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)
