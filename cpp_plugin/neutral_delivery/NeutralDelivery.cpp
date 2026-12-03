@@ -25,7 +25,6 @@ namespace
 constexpr const char* kExtension = "wsf_neutral_delivery";
 constexpr const char* kVehicleName = "NEUTRAL_DELIVERY_VAN";
 constexpr double kStepSeconds = 1.0;
-constexpr double kCruiseSpeedMps = 20.0;
 
 double GroundRange(const WsfGeoPoint& first, const WsfGeoPoint& second)
 {
@@ -59,6 +58,13 @@ class DeliverySimulation final : public WsfSimulationExtension
         }
 
         const auto& waypoints = mover->GetRoute()->GetWaypoints();
+        mCruiseSpeedMps = waypoints.front().GetSpeed();
+        if (!std::isfinite(mCruiseSpeedMps) || mCruiseSpeedMps <= 0.0 ||
+            waypoints.back().GetSpeed() != mCruiseSpeedMps)
+        {
+            Fail("expected one positive cruise speed for both waypoints");
+            return;
+        }
         mOrigin.SetLocationLLA(waypoints.front().GetLat(), waypoints.front().GetLon(), 0.0);
         mDestination.SetLocationLLA(waypoints.back().GetLat(), waypoints.back().GetLon(), 0.0);
         ScheduleStep(0.0);
@@ -108,7 +114,7 @@ class DeliverySimulation final : public WsfSimulationExtension
         }
         else if (action == "RESUME")
         {
-            if (mHolding && !mover.GoToSpeed(time, kCruiseSpeedMps, 0.0, true))
+            if (mHolding && !mover.GoToSpeed(time, mCruiseSpeedMps, 0.0, true))
             {
                 Fail("cruise resume was rejected");
                 return;
@@ -131,6 +137,7 @@ class DeliverySimulation final : public WsfSimulationExtension
 
     WsfGeoPoint mOrigin;
     WsfGeoPoint mDestination;
+    double mCruiseSpeedMps{0.0};
     bool mHolding{false};
 };
 

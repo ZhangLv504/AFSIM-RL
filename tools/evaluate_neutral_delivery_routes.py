@@ -1,4 +1,4 @@
-"""Compare frozen checkpoints on the original task and unseen lengths or stop positions."""
+"""Compare frozen checkpoints on the original task and unseen route, stop, or speed settings."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from tools.benchmark_neutral_delivery import PhaseAction, Policy, deterministic_
 
 DEFAULT_LENGTHS_M = (80.0, 95.0, 118.0)
 LENGTH_TOLERANCE_M = 0.05
+SPEED_TOLERANCE_MPS = 0.01
 PolicyForStop = Callable[[float], Policy]
 
 
@@ -84,7 +85,11 @@ def route_length_matches(measured_m: float, nominal_m: float) -> bool:
 def same_delivery_case(first: DeliveryCase, second: DeliveryCase) -> bool:
     first_length = DEFAULT_ROUTE_LENGTH_M if first.route_length_m is None else first.route_length_m
     second_length = DEFAULT_ROUTE_LENGTH_M if second.route_length_m is None else second.route_length_m
-    return route_length_matches(first_length, second_length) and first.stop_position_m == second.stop_position_m
+    return (
+        route_length_matches(first_length, second_length)
+        and first.stop_position_m == second.stop_position_m
+        and abs(first.cruise_speed_mps - second.cruise_speed_mps) <= SPEED_TOLERANCE_MPS
+    )
 
 
 def main() -> int:
@@ -93,6 +98,7 @@ def main() -> int:
     holdout = parser.add_mutually_exclusive_group()
     holdout.add_argument("--route-m", type=float, nargs="+", help="Unseen lengths, with the original stop position.")
     holdout.add_argument("--stop-m", type=float, nargs="+", help="Unseen stop positions, with the original route length.")
+    holdout.add_argument("--speed-mps", type=float, nargs="+", help="Unseen cruise speeds on the original route and stop.")
     holdout.add_argument(
         "--case", type=float, nargs=2, action="append", metavar=("LENGTH_M", "STOP_M"),
         help="Unseen length and stop combination. May be repeated.",
@@ -110,8 +116,21 @@ def main() -> int:
         parser.error(f"route-m must be within {MIN_ROUTE_LENGTH_M:g}–{MAX_ROUTE_LENGTH_M:g} m")
     if len(set(lengths)) != len(lengths):
         parser.error("route-m must contain distinct lengths")
-    cases = [("original", None, STOP_POSITION_M)]
-    if args.case:
+    cases = [("original", DeliveryCase())]
+    if args.speed_mps:
+        try:
+            speed_cases = [DeliveryCase(cruise_speed_mps=speed) for speed in args.speed_mps]
+        except ValueError as error:
+            parser.error(str(error))
+        if any(
+            same_delivery_case(case, other)
+            for index, case in enumerate(speed_cases)
+            for other in [DeliveryCase(), *speed_cases[:index]]
+        ):
+            parser.error("speed-mps must give distinct speeds that differ from the original")
+        cases.extend((f"speed-{index}", case) for index, case in enumerate(speed_cases, 1))
+        holdout_dimension = "cruise_speed"
+    elif args.case:
         try:
             combinations = [DeliveryCase(*coords) for coords in args.case]
         except ValueError as error:
@@ -122,19 +141,19 @@ def main() -> int:
             for other in [DeliveryCase(), *combinations[:index]]
         ):
             parser.error("case must give distinct length and stop combinations that differ from the original")
-        cases.extend(
-            (f"case-{index}", case.route_length_m, case.stop_position_m)
-            for index, case in enumerate(combinations, 1)
-        )
+        cases.extend((f"case-{index}", case) for index, case in enumerate(combinations, 1))
+        holdout_dimension = "combination"
     elif args.stop_m:
         if any(not STOP_TOLERANCE_M < stop < DEFAULT_ROUTE_LENGTH_M - STOP_TOLERANCE_M for stop in args.stop_m):
             parser.error("stop zones must be strictly inside the original route")
         stop_positions = sorted([STOP_POSITION_M, *args.stop_m])
         if any(right - left <= 2 * STOP_TOLERANCE_M for left, right in zip(stop_positions, stop_positions[1:])):
             parser.error("stop-m must give non-overlapping stop zones, including the original zone")
-        cases.extend((f"stop-{index}", None, stop) for index, stop in enumerate(args.stop_m, 1))
+        cases.extend((f"stop-{index}", DeliveryCase(stop_position_m=stop)) for index, stop in enumerate(args.stop_m, 1))
+        holdout_dimension = "stop_position"
     else:
-        cases.extend((f"holdout-{index}", length, STOP_POSITION_M) for index, length in enumerate(lengths, 1))
+        cases.extend((f"holdout-{index}", DeliveryCase(route_length_m=length)) for index, length in enumerate(lengths, 1))
+        holdout_dimension = "route_length"
 
     import torch
 
@@ -143,53 +162,53 @@ def main() -> int:
     output = Path(mkdtemp(prefix="run-", dir=args.out_dir.resolve()))
     seeds = list(range(args.eval_seed, args.eval_seed + args.episodes))
 
-    def make_env(
-        label: str, length: float | None = None, stop_position_m: float = STOP_POSITION_M
-    ) -> AfsimNeutralDeliveryEnv:
+    def make_env(label: str, case: DeliveryCase = DeliveryCase()) -> AfsimNeutralDeliveryEnv:
         return AfsimNeutralDeliveryEnv(
             mission=args.mission, plugin_dir=args.plugin_dir, run_root=output / label,
-            route_length_m=length, stop_position_m=stop_position_m,
+            route_length_m=case.route_length_m, stop_position_m=case.stop_position_m,
+            cruise_speed_mps=case.cruise_speed_mps,
         )
 
     with make_env("checkpoint-spec") as env:
         checkpoints = [load_frozen_policy(path.resolve(), env) for path in args.benchmark_report]
-    for _, length, stop in cases[1:]:
-        candidate = DeliveryCase(length, stop)
+    for _, candidate in cases[1:]:
         for description, _ in checkpoints:
             if any(same_delivery_case(candidate, DeliveryCase(**seen)) for seen in description["training_cases"]):
                 parser.error(f"Holdout {candidate} overlaps training cases in {description['benchmark']}")
     report = {
         "evaluation_seeds": seeds,
-        "holdout_dimension": "combination" if args.case else "stop_position" if args.stop_m else "route_length",
+        "holdout_dimension": holdout_dimension,
         "models": [description for description, _ in checkpoints],
         "routes": [],
     }
     summary = output / "summary.json"
     print(f"summary={summary}", flush=True)
-    for label, length, stop in cases:
-        with make_env(f"{label}/rule", length, stop) as env:
-            rule = evaluate_policy(env, partial(rule_action, stop_position_m=stop), seeds)
+    for label, case in cases:
+        with make_env(f"{label}/rule", case) as env:
+            rule = evaluate_policy(env, partial(rule_action, stop_position_m=case.stop_position_m), seeds)
         measured_m = rule["episodes"][0]["route_length_m"]
         model_results = []
         for model_index, (description, policy_for_stop) in enumerate(checkpoints):
-            with make_env(f"{label}/ppo-{model_index + 1}", length, stop) as env:
-                result = evaluate_policy(env, policy_for_stop(stop), seeds)
+            with make_env(f"{label}/ppo-{model_index + 1}", case) as env:
+                result = evaluate_policy(env, policy_for_stop(case.stop_position_m), seeds)
             model_results.append(
                 {"model_id": description["model_id"], "training_seed": description["training_seed"], **result}
             )
         report["routes"].append(
             {
                 "label": label,
-                "nominal_m": length,
+                "nominal_m": case.route_length_m,
                 "measured_m": measured_m,
-                "stop_position_m": stop,
+                "stop_position_m": case.stop_position_m,
+                "cruise_speed_mps": case.cruise_speed_mps,
                 "rule": rule,
                 "models": model_results,
             }
         )
         summary.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(
-            f"{label} {measured_m:.2f} m stop={stop:g} m: rule {rule['counts']}; "
+            f"{label} {measured_m:.2f} m stop={case.stop_position_m:g} m "
+            f"speed={case.cruise_speed_mps:g} m/s: rule {rule['counts']}; "
             + "; ".join(f"PPO {model['model_id']} {model['counts']}" for model in model_results),
             flush=True,
         )
@@ -213,13 +232,33 @@ def main() -> int:
             for result in (route["rule"], *route["models"])
             for episode in result["episodes"]
         ),
+        "matched_initial_speeds": all(
+            abs(episode["initial_speed_mps"] - route["cruise_speed_mps"]) <= SPEED_TOLERANCE_MPS
+            for route in report["routes"]
+            for result in (route["rule"], *route["models"])
+            for episode in result["episodes"]
+        ),
         "rule_passed": all(route["rule"]["success_rate"] == 1.0 for route in report["routes"]),
         "checkpoints_unchanged": all(
             sha256(Path(description["checkpoint"])) == description["sha256"] for description, _ in checkpoints
         ),
         "original_models_reproduced": all(model["success_rate"] == 1.0 for model in original["models"]),
     }
-    if args.case:
+    if args.speed_mps:
+        report["checks"]["fixed_route_and_stop"] = all(
+            route_length_matches(route["measured_m"], original["measured_m"])
+            and route["stop_position_m"] == original["stop_position_m"]
+            for route in holdouts
+        )
+        report["checks"]["delivered_episodes_restored_speed"] = all(
+            episode["first_resume_speed_mps"] is not None
+            and abs(episode["first_resume_speed_mps"] - route["cruise_speed_mps"]) <= SPEED_TOLERANCE_MPS
+            for route in report["routes"]
+            for result in (route["rule"], *route["models"])
+            for episode in result["episodes"]
+            if episode["outcome"] == "delivered"
+        )
+    elif args.case:
         report["checks"]["requested_holdout_lengths"] = all(
             route_length_matches(route["measured_m"], route["nominal_m"]) for route in holdouts
         )

@@ -532,6 +532,16 @@ foreach ($deliveryWorkers in @(1, 4)) {
 
 混合组每个训练组合完成 44–46 局，共 271 局。固定路线模型、混合模型和规则基线在三组留出组合上均各 60/60 送达，对应三种长度的用时均为 6、7、8 个仿真秒。原任务也各 20/20 送达。三组留出组合与两组训练配置均无重叠，两份模型评估前后的哈希一致。本轮的送达率和用时无法区分两种训练配置。 [混合训练摘要](../workspace/neutral_delivery/benchmark/run-ztfrw0qb/summary.json) · [留出组合对照](../workspace/neutral_delivery/route-evaluation/run-tiehkosb/summary.json)
 
+#### 冻结权重的巡航速度对照
+
+`--speed-mps` 固定 111.12 米直线和 40 米停车点，仅改变路线航点的巡航速度。无武装插件从路线读取巡航速度，并用同一个速度恢复行驶。评估记录引擎实测的起步速度、首次恢复速度和已验证的停车位置，检查两份冻结权重评估前后的哈希。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.evaluate_neutral_delivery_routes --benchmark-report workspace/neutral_delivery/benchmark/run-ai9m_idt/summary.json --benchmark-report workspace/neutral_delivery/benchmark/run-ztfrw0qb/summary.json --speed-mps 10 --episodes 20 --eval-seed 6000
+```
+
+20 m/s 对照组和 10 m/s 留出组各 60 局，均完成送达。两组实测停车位置都约为 40.06 米，恢复速度分别为 20 和 10 m/s，用时分别为 8 和 14 个仿真秒。固定路线模型与混合训练模型在 10 m/s 上均 20/20，送达率和用时相同。完整 pytest 共 100 项通过，原固定轨迹和长度／停车点组合的冒烟复验也通过。 [速度对照摘要](../workspace/neutral_delivery/route-evaluation/run-5opgm496/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)

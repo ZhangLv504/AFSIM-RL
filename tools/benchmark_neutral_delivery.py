@@ -42,6 +42,7 @@ IMITATION_EPOCHS = 256
 IMITATION_LEARNING_RATE = 0.003
 HOLDING_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("holding")
 POSITION_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("position_m")
+SPEED_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("speed_mps")
 REMAINING_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("remaining_m")
 STOP_SECONDS_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("stop_seconds")
 
@@ -189,18 +190,23 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
     for seed in seeds:
         observation, _ = env.reset(seed=seed)
         route_length_m = float(observation[REMAINING_INDEX])
+        initial_speed_mps = float(observation[SPEED_INDEX])
         assert env.last_run is not None
         actions = []
         episode_reward = 0.0
         first_hold_position_m = None
         verified_stop_position_m = None
+        first_resume_speed_mps = None
         while True:
             action = DeliveryAction(policy(observation))
             actions.append(action.name)
             if action == DeliveryAction.HOLD and first_hold_position_m is None:
                 first_hold_position_m = float(observation[POSITION_INDEX])
+            resuming = action == DeliveryAction.RESUME and bool(observation[HOLDING_INDEX])
             observation, reward, terminated, truncated, info = env.step(action)
             episode_reward += reward
+            if resuming and first_resume_speed_mps is None:
+                first_resume_speed_mps = float(observation[SPEED_INDEX])
             if observation[STOP_SECONDS_INDEX] >= REQUIRED_STOP_SECONDS and verified_stop_position_m is None:
                 verified_stop_position_m = float(observation[POSITION_INDEX])
             if terminated or truncated:
@@ -214,6 +220,9 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
                 "seed": seed,
                 "engine_seed": info["engine_seed"],
                 "route_length_m": route_length_m,
+                "target_cruise_speed_mps": env.cruise_speed_mps,
+                "initial_speed_mps": initial_speed_mps,
+                "first_resume_speed_mps": first_resume_speed_mps,
                 "target_stop_position_m": env.stop_position_m,
                 "first_hold_position_m": first_hold_position_m,
                 "verified_stop_position_m": verified_stop_position_m,

@@ -33,6 +33,13 @@ def test_route_render_only_moves_the_end_waypoint():
     assert after.endswith("n 1.000000e speed 20 m/s")
 
 
+def test_route_render_changes_both_waypoint_speeds():
+    original = SCENARIO.read_text(encoding="utf-8")
+    changed = render_delivery_route(None, cruise_speed_mps=10)
+    assert changed.count(" speed 10 m/s") == 2
+    assert changed.replace(" speed 10 m/s", " speed 20 m/s") == original
+
+
 @pytest.mark.skipif(
     not (DEFAULT_MISSION.is_file() and (DEFAULT_PLUGIN_DIR / "wsf_neutral_delivery.dll").is_file()),
     reason="AFSIM SDK mission and the neutral delivery Release plugin are required",
@@ -57,11 +64,12 @@ def test_frozen_policy_stop_zone_uses_the_case_target():
     assert relocated[-1] == 1
 
 
-def test_holdout_identity_uses_both_length_and_stop():
+def test_holdout_identity_uses_route_stop_and_speed():
     training = DeliveryCase(80, 20)
     assert same_delivery_case(training, DeliveryCase(80.01, 20))
     assert not same_delivery_case(training, DeliveryCase(80, 60))
     assert not same_delivery_case(training, DeliveryCase(95, 20))
+    assert not same_delivery_case(training, DeliveryCase(80, 20, 10))
     assert same_delivery_case(DeliveryCase(), DeliveryCase(DEFAULT_ROUTE_LENGTH_M, 40))
 
 
@@ -94,4 +102,20 @@ def test_unseen_stop_position_and_rule_delivery_in_afsim(tmp_path, stop_position
     assert episode["target_stop_position_m"] == stop_position_m
     assert episode["verified_stop_position_m"] == pytest.approx(stop_position_m, abs=1)
     assert episode["stop_seconds"] == 2
+    assert episode["outcome"] == "delivered"
+
+
+@pytest.mark.skipif(
+    not (DEFAULT_MISSION.is_file() and (DEFAULT_PLUGIN_DIR / "wsf_neutral_delivery.dll").is_file()),
+    reason="AFSIM SDK mission and the neutral delivery Release plugin are required",
+)
+def test_unseen_cruise_speed_is_restored_after_stop_in_afsim(tmp_path):
+    with AfsimNeutralDeliveryEnv(run_root=tmp_path, cruise_speed_mps=10) as env:
+        result = evaluate_policy(env, rule_action, [6000])
+    episode, = result["episodes"]
+    assert episode["route_length_m"] == pytest.approx(DEFAULT_ROUTE_LENGTH_M, abs=LENGTH_TOLERANCE_M)
+    assert episode["initial_speed_mps"] == pytest.approx(10)
+    assert episode["first_resume_speed_mps"] == pytest.approx(10)
+    assert episode["verified_stop_position_m"] == pytest.approx(40, abs=1)
+    assert episode["steps"] == 14
     assert episode["outcome"] == "delivered"

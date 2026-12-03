@@ -32,12 +32,15 @@ MIN_ROUTE_LENGTH_M = 60.0
 MAX_ROUTE_LENGTH_M = 119.0
 METERS_PER_LATITUDE_DEGREE = 111_120.0
 DEFAULT_ROUTE_LENGTH_M = 111.12
+DEFAULT_CRUISE_SPEED_MPS = 20.0
+MAX_CRUISE_SPEED_MPS = 30.0
 
 
 @dataclass(frozen=True)
 class DeliveryCase:
     route_length_m: float | None = None
     stop_position_m: float = STOP_POSITION_M
+    cruise_speed_mps: float = DEFAULT_CRUISE_SPEED_MPS
 
     def __post_init__(self) -> None:
         length_m = DEFAULT_ROUTE_LENGTH_M if self.route_length_m is None else self.route_length_m
@@ -45,18 +48,25 @@ class DeliveryCase:
             raise ValueError(f"Neutral delivery route length must be within {MIN_ROUTE_LENGTH_M:g}–{MAX_ROUTE_LENGTH_M:g} m")
         if not STOP_TOLERANCE_M < self.stop_position_m < length_m - STOP_TOLERANCE_M:
             raise ValueError("The delivery stop zone must be strictly inside the route")
+        if not 0 < self.cruise_speed_mps <= MAX_CRUISE_SPEED_MPS:
+            raise ValueError(f"Neutral delivery cruise speed must be positive and at most {MAX_CRUISE_SPEED_MPS:g} m/s")
 
 
-def render_delivery_route(length_m: float) -> str:
-    if not MIN_ROUTE_LENGTH_M <= length_m <= MAX_ROUTE_LENGTH_M:
-        raise ValueError(f"Neutral delivery route length must be within {MIN_ROUTE_LENGTH_M:g}–{MAX_ROUTE_LENGTH_M:g} m")
-
+def render_delivery_route(length_m: float | None, *, cruise_speed_mps: float = DEFAULT_CRUISE_SPEED_MPS) -> str:
+    DeliveryCase(route_length_m=length_m, cruise_speed_mps=cruise_speed_mps)
     template = SCENARIO.read_text(encoding="utf-8")
-    endpoint = "position 39.001000n 1.000000e"
-    if template.count(endpoint) != 1:
-        raise ValueError(f"Expected one delivery endpoint in {SCENARIO}")
-    latitude = 39.0 + length_m / METERS_PER_LATITUDE_DEGREE
-    return template.replace(endpoint, f"position {latitude:.9f}n 1.000000e")
+    if length_m is not None:
+        endpoint = "position 39.001000n 1.000000e"
+        if template.count(endpoint) != 1:
+            raise ValueError(f"Expected one delivery endpoint in {SCENARIO}")
+        latitude = 39.0 + length_m / METERS_PER_LATITUDE_DEGREE
+        template = template.replace(endpoint, f"position {latitude:.9f}n 1.000000e")
+    if cruise_speed_mps != DEFAULT_CRUISE_SPEED_MPS:
+        waypoint_speed = f" speed {DEFAULT_CRUISE_SPEED_MPS:g} m/s"
+        if template.count(waypoint_speed) != 2:
+            raise ValueError(f"Expected two delivery waypoint speeds in {SCENARIO}")
+        template = template.replace(waypoint_speed, f" speed {cruise_speed_mps:.9g} m/s")
+    return template
 
 
 class DeliveryAction(IntEnum):
@@ -188,6 +198,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         run_root: Path | None = None,
         route_length_m: float | None = None,
         stop_position_m: float = STOP_POSITION_M,
+        cruise_speed_mps: float = DEFAULT_CRUISE_SPEED_MPS,
         max_steps: int = 30,
         timeout: float = 10,
         observe_process: Callable[[subprocess.Popen[str]], None] | None = None,
@@ -196,17 +207,17 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
             raise ValueError("max_steps must be a positive integer")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be positive and finite")
-        self._default_case = DeliveryCase(route_length_m, stop_position_m)
+        self._default_case = DeliveryCase(route_length_m, stop_position_m, cruise_speed_mps)
         self._case = self._default_case
         self.action_space = spaces.Discrete(len(DeliveryAction))
         self.observation_space = spaces.Box(
             low=np.zeros(5, dtype=np.float32),
-            high=np.array([120, 30, 120, 1, REQUIRED_STOP_SECONDS], dtype=np.float32),
+            high=np.array([120, MAX_CRUISE_SPEED_MPS, 120, 1, REQUIRED_STOP_SECONDS], dtype=np.float32),
         )
         self.last_run: EpisodeRun | None = None
         self._mission_path = mission.resolve()
         self._plugin_dir = plugin_dir.resolve()
-        self._route_templates: dict[float, str] = {}
+        self._route_templates: dict[tuple[float | None, float], str] = {}
         self._runs = ScenarioRunManager(
             PROJECT_ROOT, SCENARIO, run_root or PROJECT_ROOT / "workspace" / "neutral_delivery" / "runs"
         )
@@ -219,6 +230,10 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
     @property
     def stop_position_m(self) -> float:
         return self._case.stop_position_m
+
+    @property
+    def cruise_speed_mps(self) -> float:
+        return self._case.cruise_speed_mps
 
     def reset(
         self, *, seed: int | None = None, options: dict | None = None
@@ -238,10 +253,13 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         self._stop_seconds = 0
         self._case = case
         template_text = None
-        if case.route_length_m is not None:
-            if case.route_length_m not in self._route_templates:
-                self._route_templates[case.route_length_m] = render_delivery_route(case.route_length_m)
-            template_text = self._route_templates[case.route_length_m]
+        if case.route_length_m is not None or case.cruise_speed_mps != DEFAULT_CRUISE_SPEED_MPS:
+            key = case.route_length_m, case.cruise_speed_mps
+            if key not in self._route_templates:
+                self._route_templates[key] = render_delivery_route(
+                    case.route_length_m, cruise_speed_mps=case.cruise_speed_mps
+                )
+            template_text = self._route_templates[key]
         self.last_run = self._runs.create(
             self._engine_seed, self._max_steps, STEP_SECONDS, template_text=template_text
         )
