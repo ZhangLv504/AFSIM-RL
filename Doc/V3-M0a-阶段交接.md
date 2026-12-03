@@ -596,6 +596,22 @@ $dualStopReport = 'workspace/neutral_delivery/benchmark/run-7_pecfhz/summary.jso
 
 两个工况中，规则和 PPO 各 20/20 送达。原工况用时 10 秒。组合工况用时 14 秒，在约 20.03 米和 79.91 米处各停满两秒，分别于第 4 和第 12 仿真秒完成停留，两次都恢复到 10 m/s。四组 80 局均记录了转弯及单调沿程进度，评估前后权重哈希一致。结果覆盖一份冻结权重和一个组合工况。49 项无武装配送测试及旧单站组合的实机抽测通过。[组合留出摘要](../workspace/neutral_delivery/route-evaluation/run-gw8_esxp/summary.json)
 
+#### 双站模型的跨训练种子复验
+
+训练种子 43 沿用种子 42 的任务、80 条规则示范样本、观测、奖励和超参数。两组均用 4 实例采样 2,048 步，共 16 个采样批次。种子 43 的未训练模型在原任务 20 局均超时，模仿训练后和 PPO 微调后重载模型均 20/20 送达。两组 PPO 微调前的策略哈希不同。[种子 43 训练摘要](../workspace/neutral_delivery/benchmark/run-je25ccyc/summary.json)
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --two-stop-bend --episodes 20 --eval-seed 8000 --train-seed 43 --ppo-steps 2048 --ppo-workers 4 --training-reward departure --policy-actions phase --include-stop-zone --imitation-episodes 8 --ppo-learning-rate 0.00003
+.\.venv\Scripts\python.exe -m tools.evaluate_neutral_delivery_routes --benchmark-report workspace/neutral_delivery/benchmark/run-7_pecfhz/summary.json --benchmark-report workspace/neutral_delivery/benchmark/run-je25ccyc/summary.json --two-stop-bend --two-stop-case 95 20 80 10 --episodes 20 --eval-seed 8500
+```
+
+| 工况 | 规则 | PPO 种子 42 | PPO 种子 43 | 用时 |
+|---|---:|---:|---:|---:|
+| 原工况 | 20/20 | 20/20 | 20/20 | 10 秒 |
+| 95 米、20/80 米双站、10 m/s | 20/20 | 20/20 | 20/20 | 14 秒 |
+
+冻结评估使用种子 8500–8519。同一工况下，规则和两份模型的动作序列、各站停留以及恢复速度一致。120 局全部按顺序停满两秒后送达，两个检查点各自的评估前后哈希一致。结果覆盖两个训练种子以及同一原工况和组合工况。[跨种子评估摘要](../workspace/neutral_delivery/route-evaluation/run-d1b7rgmc/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)
