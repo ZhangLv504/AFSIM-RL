@@ -16,6 +16,7 @@ from tools.benchmark_neutral_delivery import (
     evaluate_policy,
     phase_delivery_action,
     rule_action,
+    train_and_evaluate_ppo,
 )
 
 
@@ -152,3 +153,31 @@ def test_departure_credit_requires_leaving_after_a_valid_stop(tmp_path):
         assert reward == pytest.approx(0.25 + 0.002 * float(departed[0] - held[0]) - 0.02)
         moved, reward, *_ = env.step(DeliveryAction.CONTINUE)
         assert reward == pytest.approx(0.002 * float(moved[0] - departed[0]) - 0.02)
+
+
+@requires_delivery_engine
+def test_parallel_ppo_keeps_the_rollout_batch_size_and_reloads(tmp_path):
+    pytest.importorskip("stable_baselines3")
+
+    def make_env(label):
+        return AfsimNeutralDeliveryEnv(run_root=tmp_path / label)
+
+    report = train_and_evaluate_ppo(
+        make_env,
+        tmp_path,
+        train_seed=42,
+        eval_seeds=[1000, 1001],
+        steps=128,
+        training_reward="departure",
+        policy_actions="phase",
+        include_stop_zone=True,
+        imitation_episodes=2,
+        ppo_learning_rate=0.00003,
+        workers=4,
+    )
+    assert report["rollout_steps_per_worker"] == 32
+    assert report["rollout_batch_size"] == report["trained_steps"] == 128
+    assert report["completed_rollouts"] == 1
+    assert report["timings"]["learn_seconds"] >= report["timings"]["rollout_seconds"] > 0
+    assert report["after_training"]["counts"]["delivered"] == 2
+    assert all((tmp_path / f"ppo-training/worker-{worker}").is_dir() for worker in range(4))

@@ -500,6 +500,25 @@ PPO 使用单独的训练环境，归一化观测后送入网络。默认的 `te
 
 本机为 Windows、32 逻辑处理器。288 局全部送达，每个引擎进程退出码均为 0，逐帧记录均与同种子的串行结果一致。内存采样覆盖每一局，并观测到各组要求的满并发。4 实例是这组单车采样配置中最快的。下一步在无武装 PPO 采样器中对照 1 和 4 实例，量出加入推理和更新后的实际加速。 [正式测量摘要](../workspace/neutral_delivery/throughput/run-raem7ctb/summary.json)
 
+#### 无武装 PPO 串行与四实例对照
+
+`--ppo-workers 1` 使用单实例向量环境，`--ppo-workers 4` 使用四个独立子进程。每批采样总量固定为 128 步，分别对应每实例 128 步和 32 步。两组从同一份 `imitation.zip` 载入策略权重，使用新初始化的 PPO 优化器，记录微调前的权重哈希。每组独立训练 2,048 步，保存并重载最终权重做确定性评估。
+
+```powershell
+foreach ($deliveryWorkers in @(1, 4)) {
+    .\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --episodes 20 --train-seed 42 --ppo-steps 2048 --ppo-workers $deliveryWorkers --training-reward departure --policy-actions phase --include-stop-zone --initial-imitation-report workspace/neutral_delivery/benchmark/run-phxx9qgt/summary.json --ppo-learning-rate 0.00003
+}
+```
+
+报告分别记录 `learn()` 墙钟时间、采样回合耗时、其余训练耗时，以及向量环境启停开销。采样回合计入模型推理与环境交互。送达率在训练计时之外测量。
+
+| 实例 | 采样回合耗时 | `learn()` 耗时 | 含向量环境启停 |
+|---|---:|---:|---:|
+| 1 | 45.57 秒 | 46.33 秒 | 46.35 秒 |
+| 4 | 19.17 秒 | 19.90 秒 | 22.42 秒 |
+
+本机这次对照的初始策略权重和源检查点哈希一致，两组完成 16 批采样、2,048 步。4 实例的训练加速为 2.33 倍，含向量环境启停为 2.07 倍。两份最终模型重载后在原任务上各 20/20 送达，在训练未使用的 20 米与 60 米停车点上也各 40/40 送达。 [串行训练摘要](../workspace/neutral_delivery/benchmark/run-n9yd9tan/summary.json) · [四实例训练摘要](../workspace/neutral_delivery/benchmark/run-ai9m_idt/summary.json) · [冻结模型停车点复验](../workspace/neutral_delivery/route-evaluation/run-j_gs32bv/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)

@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
+import time
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from enum import IntEnum
+from functools import partial
 from pathlib import Path
 from statistics import mean
 from tempfile import mkdtemp
@@ -260,6 +264,37 @@ def fit_rule_demonstrations(policy: ActorCriticPolicy, observations: np.ndarray,
     }
 
 
+def policy_weights_sha256(policy: ActorCriticPolicy) -> str:
+    digest = hashlib.sha256()
+    for name, tensor in sorted(policy.state_dict().items()):
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
+def initialize_from_imitation(
+    model: PPO, report_path: Path, observation_fields: Sequence[str], scale: np.ndarray, policy_actions: str
+) -> dict:
+    from stable_baselines3 import PPO
+
+    report_path = report_path.resolve()
+    metadata = json.loads(report_path.read_text(encoding="utf-8"))["ppo"]
+    if (
+        not metadata.get("imitation")
+        or tuple(metadata["network_input_fields"]) != tuple(observation_fields)
+        or not np.array_equal(metadata["network_input_scale"], scale)
+        or metadata["policy_actions"] != policy_actions
+    ):
+        raise ValueError(f"Imitation checkpoint configuration does not match the training environment: {report_path}")
+    checkpoint = report_path.parent / "imitation.zip"
+    source = PPO.load(checkpoint, device="cpu")
+    if source.observation_space != model.observation_space or source.action_space != model.action_space:
+        raise ValueError(f"Imitation checkpoint spaces do not match the training environment: {checkpoint}")
+    model.policy.load_state_dict(source.policy.state_dict())
+    with checkpoint.open("rb") as stream:
+        return {"checkpoint": str(checkpoint), "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+
+
 def train_and_evaluate_ppo(
     make_env: Callable[[str], AfsimNeutralDeliveryEnv],
     output_dir: Path,
@@ -271,39 +306,89 @@ def train_and_evaluate_ppo(
     include_stop_zone: bool = False,
     imitation_episodes: int = 0,
     ppo_learning_rate: float = 0.0003,
+    workers: int = 1,
+    initial_imitation_report: Path | None = None,
 ) -> dict:
+    if workers < 1 or PPO_ROLLOUT_STEPS % workers:
+        raise ValueError("workers must be a positive divisor of the PPO rollout batch size")
+    if imitation_episodes and initial_imitation_report is not None:
+        raise ValueError("Choose new imitation episodes or a saved imitation checkpoint")
+
     import torch
     from stable_baselines3 import PPO
+    from stable_baselines3.common.callbacks import BaseCallback
     from stable_baselines3.common.monitor import Monitor
+    from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
+
+    class RolloutTiming(BaseCallback):
+        def __init__(self):
+            super().__init__()
+            self.durations = []
+
+        def _on_rollout_start(self) -> None:
+            self.started = time.perf_counter()
+
+        def _on_step(self) -> bool:
+            return True
+
+        def _on_rollout_end(self) -> None:
+            self.durations.append(time.perf_counter() - self.started)
 
     torch.set_num_threads(1)
-    with make_env("ppo-training") as raw_training_env:
-        scale = raw_training_env.observation_space.high
+    timings = {}
+    with make_env("ppo-spec") as spec, ExitStack() as cleanup:
+        scale = spec.observation_space.high
 
         def normalized(observation: np.ndarray) -> np.ndarray:
             return delivery_policy_observation(
-                observation, scale, include_stop_zone, stop_position_m=raw_training_env.stop_position_m
+                observation, scale, include_stop_zone, stop_position_m=spec.stop_position_m
             )
 
-        observation_fields = raw_training_env.observation_fields
+        observation_fields = spec.observation_fields
         if include_stop_zone:
             observation_fields = (*observation_fields, "in_stop_zone")
         normalized_space = gym.spaces.Box(0.0, 1.0, shape=(len(observation_fields),), dtype=np.float32)
-        reward_env = raw_training_env
-        if training_reward != "terminal":
-            reward_env = DeliveryProgressReward(raw_training_env, credit_departure=training_reward == "departure")
-        action_env = DeliveryPhaseControl(reward_env) if policy_actions == "phase" else reward_env
-        normalized_env = gym.wrappers.TransformObservation(action_env, normalized, normalized_space)
-        training_env = Monitor(normalized_env, info_keywords=("delivery_complete",))
+
+        def make_training_env(worker: int) -> gym.Env:
+            raw = make_env(f"ppo-training/worker-{worker}")
+            reward_env = raw
+            if training_reward != "terminal":
+                reward_env = DeliveryProgressReward(raw, credit_departure=training_reward == "departure")
+            action_env = DeliveryPhaseControl(reward_env) if policy_actions == "phase" else reward_env
+            transform = partial(
+                delivery_policy_observation, scale=scale, include_stop_zone=include_stop_zone,
+                stop_position_m=raw.stop_position_m,
+            )
+            normalized_env = gym.wrappers.TransformObservation(action_env, transform, normalized_space)
+            return Monitor(normalized_env, info_keywords=("delivery_complete",))
+
+        factories = [partial(make_training_env, worker) for worker in range(workers)]
+        started = time.perf_counter()
+        training_env = DummyVecEnv(factories) if workers == 1 else SubprocVecEnv(factories, start_method="spawn")
+        timings["vector_setup_seconds"] = time.perf_counter() - started
+
+        def close_training_env() -> None:
+            close_started = time.perf_counter()
+            training_env.close()
+            timings["vector_close_seconds"] = time.perf_counter() - close_started
+
+        cleanup.callback(close_training_env)
+        rollout_steps_per_worker = PPO_ROLLOUT_STEPS // workers
         model = PPO(
             "MlpPolicy",
             training_env,
             seed=train_seed,
             device="cpu",
-            n_steps=PPO_ROLLOUT_STEPS,
+            n_steps=rollout_steps_per_worker,
             batch_size=64,
             learning_rate=ppo_learning_rate,
         )
+        initial_imitation = None
+        if initial_imitation_report is not None:
+            initial_imitation = initialize_from_imitation(
+                model, initial_imitation_report, observation_fields, scale, policy_actions
+            )
+            model.set_random_seed(train_seed)
 
         def evaluate_model(policy_model: PPO, label: str) -> dict:
             with make_env(label) as env:
@@ -328,8 +413,14 @@ def train_and_evaluate_ppo(
             imitation.update(seeds=demo_seeds, model=str(imitation_path), evaluation=imitation_evaluation)
             print(f"PPO after imitation: {imitation_evaluation['counts']}", flush=True)
 
-        print(f"Training PPO for {steps} steps", flush=True)
-        model.learn(total_timesteps=steps)
+        initial_policy_sha256 = policy_weights_sha256(model.policy)
+        print(f"Training PPO for {steps} steps with {workers} worker(s)", flush=True)
+        rollout_timing = RolloutTiming()
+        learn_started = time.perf_counter()
+        model.learn(total_timesteps=steps, callback=rollout_timing)
+        timings["learn_seconds"] = time.perf_counter() - learn_started
+        timings["rollout_seconds"] = sum(rollout_timing.durations)
+        timings["other_learn_seconds"] = timings["learn_seconds"] - timings["rollout_seconds"]
         model_path = output_dir / "ppo.zip"
         model.save(model_path)
         trained_steps = model.num_timesteps
@@ -341,12 +432,22 @@ def train_and_evaluate_ppo(
 
     evaluation = evaluate_model(PPO.load(model_path, device="cpu"), "ppo-after-training")
     print(f"PPO after training: {evaluation['counts']}", flush=True)
+    timings["learn_steps_per_second"] = trained_steps / timings["learn_seconds"]
+    timings["learn_and_vector_seconds"] = (
+        timings["vector_setup_seconds"] + timings["learn_seconds"] + timings["vector_close_seconds"]
+    )
     result = {
         "training_seed": train_seed,
         "training_reward": training_reward,
         "learning_rate": ppo_learning_rate,
         "policy_actions": policy_actions,
+        "workers": workers,
+        "rollout_steps_per_worker": rollout_steps_per_worker,
+        "rollout_batch_size": PPO_ROLLOUT_STEPS,
+        "completed_rollouts": len(rollout_timing.durations),
         "trained_steps": trained_steps,
+        "timings": timings,
+        "initial_policy_sha256": initial_policy_sha256,
         "recent_stochastic_training": recent_training,
         "network_input_scale": scale.tolist(),
         "network_input_fields": observation_fields,
@@ -356,6 +457,8 @@ def train_and_evaluate_ppo(
     }
     if imitation is not None:
         result["imitation"] = imitation
+    if initial_imitation is not None:
+        result["initial_imitation"] = initial_imitation
     return result
 
 
@@ -370,7 +473,12 @@ def main() -> int:
     parser.add_argument("--training-reward", choices=("terminal", "progress", "departure"), default="terminal")
     parser.add_argument("--policy-actions", choices=("native", "phase"), default="native")
     parser.add_argument("--include-stop-zone", action="store_true", help="Add a stop-zone indicator to PPO observations.")
-    parser.add_argument("--imitation-episodes", type=int, default=0, help="Pretrain on this many fresh rule episodes.")
+    initialization = parser.add_mutually_exclusive_group()
+    initialization.add_argument("--imitation-episodes", type=int, default=0, help="Pretrain on this many fresh rule episodes.")
+    initialization.add_argument(
+        "--initial-imitation-report", type=Path, help="Initialize from imitation.zip next to a benchmark summary."
+    )
+    parser.add_argument("--ppo-workers", type=int, default=1, help="Parallel Gym environments, a divisor of 128.")
     parser.add_argument("--ppo-learning-rate", type=float, default=0.0003)
     parser.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "workspace" / "neutral_delivery" / "benchmark")
     args = parser.parse_args()
@@ -380,8 +488,12 @@ def main() -> int:
         parser.error("train-seed must be an unsigned 32-bit integer")
     if args.ppo_steps < 0 or args.ppo_steps % PPO_ROLLOUT_STEPS:
         parser.error("ppo-steps must be a nonnegative multiple of 128")
+    if args.ppo_workers < 1 or PPO_ROLLOUT_STEPS % args.ppo_workers:
+        parser.error("ppo-workers must be a positive divisor of 128")
     if args.imitation_episodes < 0 or (args.imitation_episodes and not args.ppo_steps):
         parser.error("imitation-episodes must be nonnegative and requires --ppo-steps")
+    if args.initial_imitation_report and not args.ppo_steps:
+        parser.error("initial-imitation-report requires --ppo-steps")
     if not math.isfinite(args.ppo_learning_rate) or args.ppo_learning_rate <= 0:
         parser.error("ppo-learning-rate must be positive and finite")
 
@@ -407,6 +519,7 @@ def main() -> int:
         "ppo_requested_stop_zone": args.include_stop_zone,
         "ppo_requested_imitation_episodes": args.imitation_episodes,
         "ppo_requested_learning_rate": args.ppo_learning_rate,
+        "ppo_requested_workers": args.ppo_workers,
     }
     summary_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"Rule: {rule['counts']}", flush=True)
@@ -422,6 +535,8 @@ def main() -> int:
                 include_stop_zone=args.include_stop_zone,
                 imitation_episodes=args.imitation_episodes,
                 ppo_learning_rate=args.ppo_learning_rate,
+                workers=args.ppo_workers,
+                initial_imitation_report=args.initial_imitation_report,
             )
         except Exception as error:
             report["ppo_error"] = str(error)
