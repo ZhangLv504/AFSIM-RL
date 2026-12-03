@@ -413,6 +413,19 @@ cmake --build workspace/neutral_delivery/plugin-build --config Release
 
 验收工具打印摘要路径。摘要记录两次固定轨迹、参考轨迹和各次运行的原始日志目录。pytest 的实机测试需要 SDK 的 `mission.exe` 和上述插件 DLL。
 
+### 单车规则基线与 PPO 对照
+
+规则策略读取 Gym 观测。进入停留区时选择 `HOLD`，停满 2 秒后才选择 `RESUME`。默认评估 20 局，分别报告送达、漏停和超时。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --episodes 20
+.\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --episodes 20 --ppo-steps 8192 --training-reward progress
+```
+
+PPO 使用单独的训练环境，归一化观测后送入网络。默认的 `terminal` 训练奖励沿用任务原始奖励，`progress` 另外提供行进、有效停留和时间反馈。训练前的初始模型、训练后重新从 `ppo.zip` 加载的模型，以及规则策略，都用相同评估种子和原始任务奖励计分。摘要保存在 `workspace/neutral_delivery/benchmark/`，并记录最近的随机动作训练局数和送达数。更换评估种子仍使用同一固定路线。
+
+本次规则基线 20/20 送达，平均 8 秒。PPO 用原始奖励训练 2,048 步后，确定性评估 20 局全部超时。改用过程反馈训练 2,048 步后，确定性评估 20 局全部漏停。过程反馈训练到 8,192 步后，最近 100 局训练采样送达 59 局，重载同一模型后以随机动作另评 20 局送达 11 局。确定性评估仍 20 局全部超时，轨迹显示停满后持续选择 `CONTINUE`，车辆未恢复巡航。[8,192 步评估摘要](../workspace/neutral_delivery/benchmark/run-kt8zfqes/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)
