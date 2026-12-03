@@ -448,6 +448,18 @@ PPO 使用单独的训练环境，归一化观测后送入网络。默认的 `te
 
 用训练种子 42 的权重做单局诊断，只在停满后替换一次动作，发出 `RESUME`。模型随后自行完成剩余路线，整局用时 8 秒。这局仅用于验证恢复后的行驶能力，不计入模型评估。
 
+#### 规则示范预训练与 PPO 微调
+
+`--imitation-episodes` 从规则策略的实机运行采集状态和动作标签。示范种子与训练初始化种子及评估种子分开。监督阶段训练 PPO 的策略网络，保存 `imitation.zip` 后重载评估，再进行在线 PPO 微调并保存和重载 `ppo.zip`。初始模型、模仿模型和微调模型都在原任务上进行确定性评估。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --episodes 20 --train-seed 42 --ppo-steps 2048 --training-reward departure --policy-actions phase --include-stop-zone --imitation-episodes 8 --ppo-learning-rate 0.00003
+```
+
+将 `--train-seed` 改为 43 可复跑第二组初始化。两组分别使用 8 局示范，每组共 64 个状态动作样本。固定路线上的示范会重复相同的任务状态。
+
+本次两个初始化的未训练模型均为 0/20。模仿模型重载后均为 20/20，经过 2,048 步 PPO 微调并重载后仍为 20/20，平均 8 个仿真秒。示范种子为 1020–1027，评估种子为 1000–1019。这轮验证覆盖固定路线上的模仿与微调，结果未覆盖新路线。另以原生三动作模式做了 128 步冒烟测试，模仿后与微调后均为 2/2。 [种子 42 摘要](../workspace/neutral_delivery/benchmark/run-phxx9qgt/summary.json) · [种子 43 摘要](../workspace/neutral_delivery/benchmark/run-mb2ommjt/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)

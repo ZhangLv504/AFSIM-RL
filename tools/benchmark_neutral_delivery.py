@@ -1,14 +1,16 @@
-"""Evaluate the observation-driven rule and optionally train PPO on the fixed delivery route."""
+"""Benchmark the fixed delivery route with rule control and optional imitation and PPO training."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 from collections.abc import Callable, Sequence
 from enum import IntEnum
 from pathlib import Path
 from statistics import mean
 from tempfile import mkdtemp
+from typing import TYPE_CHECKING
 
 import gymnasium as gym
 import numpy as np
@@ -24,8 +26,13 @@ from afsim_rl.env.neutral_delivery_env import (
     DeliveryAction,
 )
 
+if TYPE_CHECKING:
+    from stable_baselines3.common.policies import ActorCriticPolicy
+
 Policy = Callable[[np.ndarray], int]
 PPO_ROLLOUT_STEPS = 128
+IMITATION_EPOCHS = 256
+IMITATION_LEARNING_RATE = 0.003
 HOLDING_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("holding")
 POSITION_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("position_m")
 STOP_SECONDS_INDEX = AfsimNeutralDeliveryEnv.observation_fields.index("stop_seconds")
@@ -164,6 +171,56 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
     }
 
 
+def collect_rule_demonstrations(
+    env: AfsimNeutralDeliveryEnv, seeds: Sequence[int], policy_actions: str
+) -> tuple[np.ndarray, np.ndarray]:
+    observations = []
+    labels = []
+
+    def record_action(observation: np.ndarray) -> DeliveryAction:
+        action = rule_action(observation)
+        observations.append(observation.copy())
+        if policy_actions == "phase":
+            labels.append(int(action != DeliveryAction.CONTINUE))
+        else:
+            labels.append(int(action))
+        return action
+
+    report = evaluate_policy(env, record_action, seeds)
+    if report["counts"]["delivered"] != len(seeds):
+        raise RuntimeError(f"Rule demonstrations did not all succeed: {report['counts']}")
+    return np.stack(observations), np.array(labels, dtype=np.int64)
+
+
+def fit_rule_demonstrations(policy: ActorCriticPolicy, observations: np.ndarray, labels: np.ndarray) -> dict:
+    import torch
+
+    inputs, _ = policy.obs_to_tensor(observations)
+    targets = torch.as_tensor(labels, device=policy.device)
+    optimizer = torch.optim.Adam(policy.parameters(), lr=IMITATION_LEARNING_RATE)
+    policy.set_training_mode(True)
+    with torch.no_grad():
+        initial_loss = float(-policy.get_distribution(inputs).log_prob(targets).mean())
+    for _ in range(IMITATION_EPOCHS):
+        loss = -policy.get_distribution(inputs).log_prob(targets).mean()
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+    policy.set_training_mode(False)
+    with torch.no_grad():
+        distribution = policy.get_distribution(inputs)
+        final_loss = float(-distribution.log_prob(targets).mean())
+        accuracy = float((distribution.get_actions(deterministic=True) == targets).float().mean())
+    return {
+        "samples": len(labels),
+        "epochs": IMITATION_EPOCHS,
+        "learning_rate": IMITATION_LEARNING_RATE,
+        "initial_loss": initial_loss,
+        "final_loss": final_loss,
+        "demonstration_accuracy": accuracy,
+    }
+
+
 def train_and_evaluate_ppo(
     make_env: Callable[[str], AfsimNeutralDeliveryEnv],
     output_dir: Path,
@@ -173,6 +230,8 @@ def train_and_evaluate_ppo(
     training_reward: str,
     policy_actions: str = "native",
     include_stop_zone: bool = False,
+    imitation_episodes: int = 0,
+    ppo_learning_rate: float = 0.0003,
 ) -> dict:
     import torch
     from stable_baselines3 import PPO
@@ -202,6 +261,7 @@ def train_and_evaluate_ppo(
             device="cpu",
             n_steps=PPO_ROLLOUT_STEPS,
             batch_size=64,
+            learning_rate=ppo_learning_rate,
         )
 
         def evaluate_model(policy_model: PPO, label: str) -> dict:
@@ -217,6 +277,20 @@ def train_and_evaluate_ppo(
 
         before_training = evaluate_model(model, "ppo-before-training")
         print(f"PPO before training: {before_training['counts']}", flush=True)
+        imitation = None
+        if imitation_episodes:
+            first_demo_seed = max(train_seed, max(eval_seeds)) + 1
+            demo_seeds = list(range(first_demo_seed, first_demo_seed + imitation_episodes))
+            with make_env("rule-demonstrations") as env:
+                demo_observations, demo_actions = collect_rule_demonstrations(env, demo_seeds, policy_actions)
+            demo_inputs = np.stack([normalized(observation) for observation in demo_observations])
+            imitation = fit_rule_demonstrations(model.policy, demo_inputs, demo_actions)
+            imitation_path = output_dir / "imitation.zip"
+            model.save(imitation_path)
+            imitation_evaluation = evaluate_model(PPO.load(imitation_path, device="cpu"), "ppo-after-imitation")
+            imitation.update(seeds=demo_seeds, model=str(imitation_path), evaluation=imitation_evaluation)
+            print(f"PPO after imitation: {imitation_evaluation['counts']}", flush=True)
+
         print(f"Training PPO for {steps} steps", flush=True)
         model.learn(total_timesteps=steps)
         model_path = output_dir / "ppo.zip"
@@ -230,9 +304,10 @@ def train_and_evaluate_ppo(
 
     evaluation = evaluate_model(PPO.load(model_path, device="cpu"), "ppo-after-training")
     print(f"PPO after training: {evaluation['counts']}", flush=True)
-    return {
+    result = {
         "training_seed": train_seed,
         "training_reward": training_reward,
+        "learning_rate": ppo_learning_rate,
         "policy_actions": policy_actions,
         "trained_steps": trained_steps,
         "recent_stochastic_training": recent_training,
@@ -242,6 +317,9 @@ def train_and_evaluate_ppo(
         "before_training": before_training,
         "after_training": evaluation,
     }
+    if imitation is not None:
+        result["imitation"] = imitation
+    return result
 
 
 def main() -> int:
@@ -255,6 +333,8 @@ def main() -> int:
     parser.add_argument("--training-reward", choices=("terminal", "progress", "departure"), default="terminal")
     parser.add_argument("--policy-actions", choices=("native", "phase"), default="native")
     parser.add_argument("--include-stop-zone", action="store_true", help="Add a stop-zone indicator to PPO observations.")
+    parser.add_argument("--imitation-episodes", type=int, default=0, help="Pretrain on this many fresh rule episodes.")
+    parser.add_argument("--ppo-learning-rate", type=float, default=0.0003)
     parser.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "workspace" / "neutral_delivery" / "benchmark")
     args = parser.parse_args()
     if args.episodes < 1 or args.eval_seed < 0:
@@ -263,6 +343,10 @@ def main() -> int:
         parser.error("train-seed must be an unsigned 32-bit integer")
     if args.ppo_steps < 0 or args.ppo_steps % PPO_ROLLOUT_STEPS:
         parser.error("ppo-steps must be a nonnegative multiple of 128")
+    if args.imitation_episodes < 0 or (args.imitation_episodes and not args.ppo_steps):
+        parser.error("imitation-episodes must be nonnegative and requires --ppo-steps")
+    if not math.isfinite(args.ppo_learning_rate) or args.ppo_learning_rate <= 0:
+        parser.error("ppo-learning-rate must be positive and finite")
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     report_dir = Path(mkdtemp(prefix="run-", dir=args.out_dir.resolve()))
@@ -284,6 +368,8 @@ def main() -> int:
         "ppo_requested_training_reward": args.training_reward,
         "ppo_requested_policy_actions": args.policy_actions,
         "ppo_requested_stop_zone": args.include_stop_zone,
+        "ppo_requested_imitation_episodes": args.imitation_episodes,
+        "ppo_requested_learning_rate": args.ppo_learning_rate,
     }
     summary_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"Rule: {rule['counts']}", flush=True)
@@ -297,6 +383,8 @@ def main() -> int:
                 training_reward=args.training_reward,
                 policy_actions=args.policy_actions,
                 include_stop_zone=args.include_stop_zone,
+                imitation_episodes=args.imitation_episodes,
+                ppo_learning_rate=args.ppo_learning_rate,
             )
         except Exception as error:
             report["ppo_error"] = str(error)

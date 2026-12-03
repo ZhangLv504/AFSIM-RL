@@ -11,6 +11,7 @@ from tools.benchmark_neutral_delivery import (
     DeliveryPhaseControl,
     DeliveryProgressReward,
     PhaseAction,
+    collect_rule_demonstrations,
     delivery_policy_observation,
     evaluate_policy,
     phase_delivery_action,
@@ -96,6 +97,25 @@ def test_rule_benchmark_runs_in_afsim(tmp_path):
     assert result["mean_steps"] == 8
     assert result["mean_reward"] == 1
     assert all(episode["stop_seconds"] == 2 for episode in result["episodes"])
+
+
+@requires_delivery_engine
+@pytest.mark.parametrize(
+    ("policy_actions", "expected"),
+    [
+        ("native", [0, 0, 1, 0, 2, 0, 0, 0]),
+        ("phase", [0, 0, 1, 0, 1, 0, 0, 0]),
+    ],
+)
+def test_demonstrations_capture_pre_action_states_and_labels(tmp_path, policy_actions, expected):
+    with AfsimNeutralDeliveryEnv(run_root=tmp_path) as env:
+        observations, actions = collect_rule_demonstrations(env, [1020], policy_actions)
+    assert observations.shape == (8, 5)
+    np.testing.assert_array_equal(actions, expected)
+    assert observations[2][3] == 0
+    assert observations[4][3] == 1
+    assert observations[4][4] == 2
+    assert observations[5][3] == 0
 
 
 @requires_delivery_engine
