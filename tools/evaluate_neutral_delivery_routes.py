@@ -128,6 +128,17 @@ def matches_stop_trace(episode: dict, targets: tuple[float, ...]) -> bool:
 
 
 def make_holdouts(args: argparse.Namespace, original: DeliveryCase) -> tuple[str, str, list[DeliveryCase]]:
+    if args.two_stop_case:
+        return "combination", "case", [
+            replace(
+                original,
+                route_length_m=length,
+                stop_position_m=first_stop,
+                second_stop_position_m=second_stop,
+                cruise_speed_mps=speed,
+            )
+            for length, first_stop, second_stop, speed in args.two_stop_case
+        ]
     if args.case:
         return "combination", "case", [
             replace(original, route_length_m=length, stop_position_m=stop) for length, stop in args.case
@@ -161,6 +172,11 @@ def main() -> int:
         "--case", type=float, nargs=2, action="append", metavar=("LENGTH_M", "STOP_M"),
         help="Unseen length and stop combination. May be repeated.",
     )
+    holdout.add_argument(
+        "--two-stop-case", type=float, nargs=4, action="append",
+        metavar=("LENGTH_M", "FIRST_STOP_M", "SECOND_STOP_M", "SPEED_MPS"),
+        help="Unseen length, stop positions and speed with --two-stop-bend. May be repeated.",
+    )
     parser.add_argument("--episodes", type=int, default=20)
     parser.add_argument("--eval-seed", type=int, default=2000)
     parser.add_argument("--mission", type=Path, default=DEFAULT_MISSION)
@@ -171,6 +187,8 @@ def main() -> int:
         parser.error("episodes must be positive and eval-seed must be nonnegative")
     if args.second_stop_m and not args.two_stop_bend:
         parser.error("second-stop-m requires --two-stop-bend")
+    if args.two_stop_case and not args.two_stop_bend:
+        parser.error("two-stop-case requires --two-stop-bend")
     original_case = TWO_STOP_BEND if args.two_stop_bend else DeliveryCase()
     try:
         holdout_dimension, prefix, holdouts = make_holdouts(args, original_case)
@@ -289,18 +307,7 @@ def main() -> int:
             and route["stop_positions_m"] == original["stop_positions_m"]
             for route in holdout_routes
         )
-        report["checks"]["delivered_episodes_restored_speed"] = all(
-            speed is not None and abs(speed - route["cruise_speed_mps"]) <= SPEED_TOLERANCE_MPS
-            for route in report["routes"]
-            for result in (route["rule"], *route["models"])
-            for episode in result["episodes"]
-            if episode["outcome"] == "delivered"
-            for speed in (
-                [stop.get("resume_speed_mps") for stop in episode["verified_stops"]]
-                if "verified_stops" in episode else [episode["first_resume_speed_mps"]]
-            )
-        )
-    elif args.case:
+    elif args.case or args.two_stop_case:
         report["checks"]["requested_holdout_lengths"] = all(
             route_length_matches(route["measured_m"], route["nominal_m"]) for route in holdout_routes
         )
@@ -317,6 +324,18 @@ def main() -> int:
             not route_length_matches(route["measured_m"], other["measured_m"])
             for index, route in enumerate(holdout_routes)
             for other in holdout_routes[:index]
+        )
+    if args.speed_mps or args.two_stop_case:
+        report["checks"]["delivered_episodes_restored_speed"] = all(
+            speed is not None and abs(speed - route["cruise_speed_mps"]) <= SPEED_TOLERANCE_MPS
+            for route in report["routes"]
+            for result in (route["rule"], *route["models"])
+            for episode in result["episodes"]
+            if episode["outcome"] == "delivered"
+            for speed in (
+                [stop.get("resume_speed_mps") for stop in episode["verified_stops"]]
+                if "verified_stops" in episode else [episode["first_resume_speed_mps"]]
+            )
         )
     if args.bend_m or args.two_stop_bend:
         report["checks"]["delivered_bend_traces_verified"] = all(

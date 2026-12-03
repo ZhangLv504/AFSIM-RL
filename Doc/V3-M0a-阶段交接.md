@@ -586,6 +586,16 @@ $dualStopReport = 'workspace/neutral_delivery/benchmark/run-7_pecfhz/summary.jso
 
 三个留出工况中，规则和 PPO 的 120 局均依次在两个站点各停满两秒。长度组和站点组的两次恢复速度均为 20 m/s，低速组均为 10 m/s。各组评估前后的权重哈希一致。这轮证据覆盖一份权重在三个单因素变化下的表现。
 
+#### 冻结双站模型的组合留出对照
+
+组合工况保留沿程 30 米弯道和 20 米第一站，同时将总长缩短为 95 米、第二站移至 80 米、巡航降至 10 m/s。评估重载同一份 PPO，规则和确定性 PPO 在原工况与组合工况中均使用种子 8400–8419。
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.evaluate_neutral_delivery_routes --benchmark-report workspace/neutral_delivery/benchmark/run-7_pecfhz/summary.json --two-stop-bend --two-stop-case 95 20 80 10 --episodes 20 --eval-seed 8400
+```
+
+两个工况中，规则和 PPO 各 20/20 送达。原工况用时 10 秒。组合工况用时 14 秒，在约 20.03 米和 79.91 米处各停满两秒，分别于第 4 和第 12 仿真秒完成停留，两次都恢复到 10 m/s。四组 80 局均记录了转弯及单调沿程进度，评估前后权重哈希一致。结果覆盖一份冻结权重和一个组合工况。49 项无武装配送测试及旧单站组合的实机抽测通过。[组合留出摘要](../workspace/neutral_delivery/route-evaluation/run-gw8_esxp/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)
