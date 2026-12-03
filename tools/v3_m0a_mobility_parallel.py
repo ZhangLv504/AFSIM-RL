@@ -69,8 +69,9 @@ def windows_working_set_reader() -> Callable[[int], int]:
 
 
 class WorkingSetSampler:
-    def __init__(self, read_working_set: Callable[[int], int]) -> None:
+    def __init__(self, read_working_set: Callable[[int], int], *, coordinator_pid: int | None = None) -> None:
         self.read_working_set = read_working_set
+        self.coordinator_pid = coordinator_pid
         self.active_processes: dict[Popen[str], bool] = {}
         self.lock = Lock()
         self.stop = Event()
@@ -79,6 +80,8 @@ class WorkingSetSampler:
         self.sampled_processes = 0
         self.max_simultaneous_samples = 0
         self.peak_working_set_bytes = 0
+        self.coordinator_sample_count = 0
+        self.peak_combined_working_set_bytes = 0
 
     def __enter__(self) -> WorkingSetSampler:
         self.thread.start()
@@ -112,15 +115,29 @@ class WorkingSetSampler:
                 self.sample_count += 1
                 self.max_simultaneous_samples = max(self.max_simultaneous_samples, process_count)
                 self.peak_working_set_bytes = max(self.peak_working_set_bytes, total_bytes)
+                if self.coordinator_pid is not None:
+                    coordinator_bytes = self.read_working_set(self.coordinator_pid)
+                    if coordinator_bytes > 0:
+                        self.coordinator_sample_count += 1
+                        self.peak_combined_working_set_bytes = max(
+                            self.peak_combined_working_set_bytes, total_bytes + coordinator_bytes
+                        )
 
     def summary(self, episodes: int, width: int) -> dict[str, Any]:
-        return {
+        result = {
             "complete": self.sampled_processes == episodes and self.max_simultaneous_samples == width,
             "sample_count": self.sample_count,
             "sampled_processes": self.sampled_processes,
             "max_simultaneous_samples": self.max_simultaneous_samples,
             "peak_working_set_bytes": self.peak_working_set_bytes if self.sample_count else None,
         }
+        if self.coordinator_pid is not None:
+            result["coordinator_sample_count"] = self.coordinator_sample_count
+            result["combined_complete"] = result["complete"] and self.coordinator_sample_count == self.sample_count
+            result["peak_combined_working_set_bytes"] = (
+                self.peak_combined_working_set_bytes if self.coordinator_sample_count else None
+            )
+        return result
 
 
 def summarize_batch(

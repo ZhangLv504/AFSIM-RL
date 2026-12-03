@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
@@ -63,7 +64,14 @@ class _Frame:
 class _DeliveryMission:
     """Own one local mission process and its line-based step exchange."""
 
-    def __init__(self, mission: Path, plugin_dir: Path, run: EpisodeRun, timeout: float):
+    def __init__(
+        self,
+        mission: Path,
+        plugin_dir: Path,
+        run: EpisodeRun,
+        timeout: float,
+        observe_process: Callable[[subprocess.Popen[str]], None] | None,
+    ):
         self._run = run
         self._timeout = timeout
         self._incoming: Queue[str | None] = Queue()
@@ -80,6 +88,12 @@ class _DeliveryMission:
             )
         self._reader = Thread(target=self._read_stdout, name="neutral-delivery-stdout", daemon=True)
         self._reader.start()
+        if observe_process is not None:
+            try:
+                observe_process(self._process)
+            except BaseException:
+                self.close()
+                raise
 
     def _read_stdout(self) -> None:
         assert self._process.stdout is not None
@@ -163,6 +177,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         stop_position_m: float = STOP_POSITION_M,
         max_steps: int = 30,
         timeout: float = 10,
+        observe_process: Callable[[subprocess.Popen[str]], None] | None = None,
     ) -> None:
         if not isinstance(max_steps, int) or max_steps < 1:
             raise ValueError("max_steps must be a positive integer")
@@ -186,6 +201,7 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
         )
         self._max_steps = max_steps
         self._timeout = timeout
+        self._observe_process = observe_process
         self._mission: _DeliveryMission | None = None
         self._frame: _Frame | None = None
 
@@ -210,7 +226,9 @@ class AfsimNeutralDeliveryEnv(gym.Env[np.ndarray, int]):
             self._engine_seed, self._max_steps, STEP_SECONDS, template_text=self._route_template
         )
         try:
-            self._mission = _DeliveryMission(self._mission_path, self._plugin_dir, self.last_run, self._timeout)
+            self._mission = _DeliveryMission(
+                self._mission_path, self._plugin_dir, self.last_run, self._timeout, self._observe_process
+            )
             self._frame = self._mission.read_frame(self._step)
             return self._observation(self._frame), self._info(self._frame)
         except BaseException:
