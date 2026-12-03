@@ -630,6 +630,23 @@ $dualStopReport = 'workspace/neutral_delivery/benchmark/run-7_pecfhz/summary.jso
 
 在本机 32 个逻辑处理器上，480 局共完成 4,800 个有效 Gym 步，每局的状态帧和弯道轨迹均与同种子的串行结果一致。工作集采样覆盖所有进程，每批都实测达到设定并发。相比 8 实例，16 实例的中位吞吐增加 15.9%，合计工作集峰值增加 74.7%。8 实例适合作为后续无武装 PPO 的并发起点，16 实例作为速度对照。本轮计时范围为规则策略的 Gym 交互，PPO 推理和参数更新的开销需在训练对照中测量。无武装配送测试 50 项通过。[五档吞吐摘要](../workspace/neutral_delivery/throughput/run-pkz831tr/summary.json)
 
+#### 无武装双站 PPO 并行配置
+
+8 实例和 16 实例各做一次端到端测量，两组从同一份模仿权重初始化 PPO，使用训练种子 42、2,048 个总采样步和每批 128 步。两组的源检查点哈希、初始策略哈希及更新批次数一致。训练耗时包含向量环境创建、`learn()` 和关闭。内存按约 50 ms 周期采样整次基准运行的 Python 和引擎进程树工作集总和，包含可能重复计入的共享页。
+
+```powershell
+foreach ($deliveryWorkers in @(8, 16)) {
+    .\.venv\Scripts\python.exe -m tools.benchmark_neutral_delivery --two-stop-bend --episodes 20 --eval-seed 8700 --train-seed 42 --ppo-steps 2048 --ppo-workers $deliveryWorkers --training-reward departure --policy-actions phase --include-stop-zone --initial-imitation-report workspace/neutral_delivery/benchmark/run-7_pecfhz/summary.json --ppo-learning-rate 0.00003
+}
+```
+
+| 实例 | 采样回合耗时 | `learn()` 耗时 | 含向量环境启停 | 进程树工作集峰值 | 重载后送达 |
+|---:|---:|---:|---:|---:|---:|
+| 8 | 13.76 秒 | 14.52 秒 | 19.35 秒 | 2.24 GiB | 20/20 |
+| 16 | 8.80 秒 | 9.78 秒 | 17.75 秒 | 4.19 GiB | 20/20 |
+
+本机短训中，16 实例节省 1.60 秒，工作集峰值增加约 87%。无武装双站 PPO 默认 8 实例，可用 `--ppo-workers` 覆盖。两组均观察到设定数量的并发引擎。本轮完成无武装双站的训练并行选型。[进程树测量](../workspace/neutral_delivery/throughput/ppo-tree-flk7ffct/comparison.json) · [8 实例摘要](../workspace/neutral_delivery/benchmark/run-_hxkdymg/summary.json) · [16 实例摘要](../workspace/neutral_delivery/benchmark/run-hlb76vji/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)
@@ -638,7 +655,9 @@ $dualStopReport = 'workspace/neutral_delivery/benchmark/run-7_pecfhz/summary.jso
 |---|---|---|---|
 | Spike 1 仲裁接口定型 | 通过 | 控制权、严格递增序号、抢占、稳定回执、拒绝不变式和路线恢复规则已冻结；C++→脚本→mover→回执→C++ 的业务链完成两次确定性真引擎验收。 | M0b 按冻结规范实现正式仲裁器，并补批量 ACT 和故障注入。 |
 | Spike 2 技能语义 | 部分覆盖 | DTED/平地四技能微场景各复跑 10 次；`ADVANCE_COVER`、`EVADE_NOTCH`、`SEARCH_ACTIVE`、`EMCON_SILENT` 均产生可观测且确定的 mover、传感器或航迹变化。 | 完整 `2 机 + 2 坦 vs 防空 + 2 坦` 编成、真实雷达/SEAD 作用链及两个固定剧本的结局分布尚未验收。 |
-| Spike 3 吞吐与栅格成本 | 部分覆盖 | 已复核 216 次无武装多车运行、480 局无武装双站 Gym 五档并发实测，以及独立数值网格两轮整表与分块对照。 | 原方案目标工作负载下的性能取舍尚未确认。 |
+| Spike 3 吞吐与栅格成本 | 部分覆盖 | 已复核 216 次无武装多车运行、480 局无武装双站 Gym 五档并发实测、双站 PPO 并行选型，以及独立数值网格两轮整表与分块对照。 | 原方案目标工作负载下的性能取舍尚未确认。 |
+
+**收尾结论**：无武装双站基线与训练并行选型已结项。正式 M0a 保持待退出，原方案仍需联合场景 A/B 与对应负载的验收证据。
 
 ### 出口核对复跑（1854f09）
 

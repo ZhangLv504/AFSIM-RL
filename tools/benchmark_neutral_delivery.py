@@ -588,7 +588,10 @@ def main() -> int:
     initialization.add_argument(
         "--initial-imitation-report", type=Path, help="Initialize from imitation.zip next to a benchmark summary."
     )
-    parser.add_argument("--ppo-workers", type=int, default=1, help="Parallel Gym environments, a divisor of 128.")
+    parser.add_argument(
+        "--ppo-workers", type=int,
+        help="Parallel Gym environments, a divisor of 128. Defaults to 8 for --two-stop-bend and 1 otherwise.",
+    )
     parser.add_argument(
         "--training-case", type=float, nargs=2, action="append", metavar=("LENGTH_M", "STOP_M"),
         help="Rotate this route length and stop position during PPO training. May be repeated.",
@@ -596,6 +599,8 @@ def main() -> int:
     parser.add_argument("--ppo-learning-rate", type=float, default=0.0003)
     parser.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "workspace" / "neutral_delivery" / "benchmark")
     args = parser.parse_args()
+    if args.ppo_workers is None:
+        args.ppo_workers = 8 if args.two_stop_bend else 1
     if args.episodes < 1 or args.eval_seed < 0:
         parser.error("episodes must be positive and eval-seed must be nonnegative")
     if not 0 <= args.train_seed < 2**32:
