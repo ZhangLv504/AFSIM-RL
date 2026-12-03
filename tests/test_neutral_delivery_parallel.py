@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from afsim_rl.env.neutral_delivery_env import DEFAULT_MISSION, DEFAULT_PLUGIN_DIR, AfsimNeutralDeliveryEnv
+from afsim_rl.env.neutral_delivery_env import DEFAULT_MISSION, DEFAULT_PLUGIN_DIR, AfsimNeutralDeliveryEnv, DeliveryCase
 from tools import benchmark_neutral_delivery_parallel as parallel
 
 
@@ -52,14 +52,19 @@ def test_incomplete_trace_is_not_counted_as_verified(tmp_path):
 
 
 @requires_delivery_engine
-def test_parallel_batch_matches_serial_afsim_state_traces(tmp_path):
+@pytest.mark.parametrize(("case", "steps_per_episode"), [(DeliveryCase(), 8), (parallel.TWO_STOP_BEND, 10)])
+def test_parallel_batch_matches_serial_afsim_state_traces(tmp_path, case, steps_per_episode):
     read_working_set = parallel.windows_working_set_reader()
     seeds = [4000, 4001]
-    serial = parallel.run_batch(seeds, 1, tmp_path / "serial", DEFAULT_MISSION, DEFAULT_PLUGIN_DIR, read_working_set)
-    concurrent = parallel.run_batch(seeds, 2, tmp_path / "parallel", DEFAULT_MISSION, DEFAULT_PLUGIN_DIR, read_working_set)
+    serial = parallel.run_batch(
+        seeds, 1, tmp_path / "serial", DEFAULT_MISSION, DEFAULT_PLUGIN_DIR, read_working_set, case=case
+    )
+    concurrent = parallel.run_batch(
+        seeds, 2, tmp_path / "parallel", DEFAULT_MISSION, DEFAULT_PLUGIN_DIR, read_working_set, case=case
+    )
     reference = {episode["seed"]: episode["trace_sha256"] for episode in serial["episodes"]}
     assert concurrent["failed"] == 0
-    assert concurrent["verified_steps"] == 16
+    assert concurrent["verified_steps"] == len(seeds) * steps_per_episode
     assert not parallel.compare_serial(concurrent, reference)
     assert concurrent["memory"]["sampled_processes"] == 2
     assert concurrent["memory"]["peak_combined_working_set_bytes"] > concurrent["memory"]["peak_working_set_bytes"]

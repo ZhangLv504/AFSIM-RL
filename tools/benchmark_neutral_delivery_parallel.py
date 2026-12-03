@@ -11,20 +11,31 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from subprocess import Popen
 from tempfile import mkdtemp
 
-from afsim_rl.env.neutral_delivery_env import DEFAULT_MISSION, DEFAULT_PLUGIN_DIR, PROJECT_ROOT, AfsimNeutralDeliveryEnv
-from tools.benchmark_neutral_delivery import evaluate_policy, rule_action
+from afsim_rl.env.neutral_delivery_env import (
+    DEFAULT_MISSION,
+    DEFAULT_PLUGIN_DIR,
+    PROJECT_ROOT,
+    AfsimNeutralDeliveryEnv,
+    DeliveryCase,
+)
+from tools.benchmark_neutral_delivery import TWO_STOP_BEND, evaluate_policy, rule_action
 from tools.v3_m0a_mobility_parallel import MEMORY_INTERVAL_SECONDS, WorkingSetSampler, windows_working_set_reader
 from tools.v3_m0a_spike1 import summarize_timings
 
 STATE_PREFIX = b"NEUTRAL_DELIVERY state "
+PATH_PREFIX = b"NEUTRAL_DELIVERY_PATH "
 
 
-def run_episode(seed: int, *, mission: Path, plugin_dir: Path, run_root: Path, sampler: WorkingSetSampler) -> dict:
+def run_episode(
+    seed: int, *, mission: Path, plugin_dir: Path, run_root: Path, sampler: WorkingSetSampler,
+    case: DeliveryCase = DeliveryCase(),
+) -> dict:
     process: Popen[str] | None = None
 
     def observe(started: Popen[str]) -> None:
@@ -33,11 +44,11 @@ def run_episode(seed: int, *, mission: Path, plugin_dir: Path, run_root: Path, s
         sampler.track(started)
 
     env = AfsimNeutralDeliveryEnv(
-        mission=mission, plugin_dir=plugin_dir, run_root=run_root, observe_process=observe
+        mission=mission, plugin_dir=plugin_dir, run_root=run_root, observe_process=observe, **asdict(case)
     )
     try:
         with env:
-            episode, = evaluate_policy(env, rule_action, [seed])["episodes"]
+            episode, = evaluate_policy(env, partial(rule_action, delivery_case=case), [seed])["episodes"]
         episode["engine_exit_code"] = process.returncode if process else None
         if episode["engine_exit_code"] != 0:
             episode.update(outcome="engine_error", error=f"Mission exited with {episode['engine_exit_code']!r}")
@@ -58,10 +69,15 @@ def verify_engine_trace(episode: dict) -> None:
     directory = Path(episode["run_directory"])
     try:
         stderr = (directory / "mission.stderr.log").read_bytes()
-        stdout = (directory / "mission.stdout.log").read_bytes()
-        frames = [line for line in stdout.splitlines() if line.startswith(STATE_PREFIX)]
+        stdout = (directory / "mission.stdout.log").read_bytes().splitlines()
+        frames = [line for line in stdout if line.startswith(STATE_PREFIX)]
         if stderr.strip() or len(frames) != episode["steps"] + 1:
             raise ValueError("nonempty engine stderr or incomplete reset/step trace")
+        if episode.get("target_bend_at_m") is not None:
+            path_frames = [line for line in stdout if line.startswith(PATH_PREFIX)]
+            if len(path_frames) != len(frames) or not episode["entered_second_leg"] or not episode["progress_is_monotone"]:
+                raise ValueError("incomplete bend trace or inconsistent route progress")
+            frames.extend(path_frames)
         episode["trace_sha256"] = hashlib.sha256(b"\n".join(frames)).hexdigest()
     except (OSError, ValueError) as error:
         episode.update(outcome="invalid_trace", error=str(error))
@@ -74,9 +90,11 @@ def run_batch(
     mission: Path,
     plugin_dir: Path,
     read_working_set: Callable[[int], int],
+    *,
+    case: DeliveryCase = DeliveryCase(),
 ) -> dict:
     sampler = WorkingSetSampler(read_working_set, coordinator_pid=os.getpid())
-    worker = partial(run_episode, mission=mission, plugin_dir=plugin_dir, run_root=run_root, sampler=sampler)
+    worker = partial(run_episode, mission=mission, plugin_dir=plugin_dir, run_root=run_root, sampler=sampler, case=case)
     with sampler:
         started = time.perf_counter()
         with ThreadPoolExecutor(max_workers=width) as executor:
@@ -131,6 +149,7 @@ def summarize_group(batches: list[dict], serial_rate: float) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, nargs="+", default=[1, 2, 4])
+    parser.add_argument("--two-stop-bend", action="store_true", help="Use the bend with ordered stops at 20 m and 60 m.")
     parser.add_argument("--episodes", type=int, default=32, help="Number of episodes in each batch.")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--seed", type=int, default=4000)
@@ -152,6 +171,7 @@ def main() -> int:
     output = Path(mkdtemp(prefix="run-", dir=args.out_dir.resolve()))
     summary = output / "summary.json"
     seeds = list(range(args.seed, args.seed + args.episodes))
+    case = TWO_STOP_BEND if args.two_stop_bend else DeliveryCase()
     read_working_set = windows_working_set_reader()
     batches: dict[int, list[dict]] = {width: [] for width in widths}
     reference = {}
@@ -160,7 +180,7 @@ def main() -> int:
         offset = round_index % len(widths)
         for width in widths[offset:] + widths[:offset]:
             run_root = output / f"round-{round_index + 1}" / f"workers-{width}"
-            batch = run_batch(seeds, width, run_root, args.mission, args.plugin_dir, read_working_set)
+            batch = run_batch(seeds, width, run_root, args.mission, args.plugin_dir, read_working_set, case=case)
             if round_index == 0 and width == 1:
                 reference = {
                     episode["seed"]: episode["trace_sha256"] for episode in batch["episodes"] if "trace_sha256" in episode
@@ -189,6 +209,7 @@ def main() -> int:
         },
         "mission": str(args.mission.resolve()),
         "plugin_dir": str(args.plugin_dir.resolve()),
+        "delivery_case": asdict(case),
         "seeds": seeds,
         "rounds": args.rounds,
         "timing_scope": "verified delivered Gym steps per wall second, including reset and mission shutdown",
