@@ -25,6 +25,7 @@ from afsim_rl.env.neutral_delivery_env import (
     DEFAULT_PLUGIN_DIR,
     PROJECT_ROOT,
     REQUIRED_STOP_SECONDS,
+    STATIONARY_TOLERANCE,
     STOP_POSITION_M,
     STOP_TOLERANCE_M,
     AfsimNeutralDeliveryEnv,
@@ -191,6 +192,8 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
         observation, _ = env.reset(seed=seed)
         route_length_m = float(observation[REMAINING_INDEX])
         initial_speed_mps = float(observation[SPEED_INDEX])
+        previous_position = float(observation[POSITION_INDEX])
+        progress_is_monotone = True
         assert env.last_run is not None
         actions = []
         episode_reward = 0.0
@@ -205,6 +208,9 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
             resuming = action == DeliveryAction.RESUME and bool(observation[HOLDING_INDEX])
             observation, reward, terminated, truncated, info = env.step(action)
             episode_reward += reward
+            position = float(observation[POSITION_INDEX])
+            progress_is_monotone = progress_is_monotone and position >= previous_position - STATIONARY_TOLERANCE
+            previous_position = position
             if resuming and first_resume_speed_mps is None:
                 first_resume_speed_mps = float(observation[SPEED_INDEX])
             if observation[STOP_SECONDS_INDEX] >= REQUIRED_STOP_SECONDS and verified_stop_position_m is None:
@@ -215,6 +221,12 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
             outcome = "time_limit"
         else:
             outcome = "delivered" if info["delivery_complete"] else "missed_stop"
+        entered_second_leg = None
+        if env.bend_at_m is not None:
+            stdout = env.last_run.stdout_path.read_text(encoding="utf-8")
+            entered_second_leg = any(
+                line.split()[2:3] == ["2"] for line in stdout.splitlines() if line.startswith("NEUTRAL_DELIVERY_PATH ")
+            )
         episodes.append(
             {
                 "seed": seed,
@@ -223,6 +235,9 @@ def evaluate_policy(env: AfsimNeutralDeliveryEnv, policy: Policy, seeds: Sequenc
                 "target_cruise_speed_mps": env.cruise_speed_mps,
                 "initial_speed_mps": initial_speed_mps,
                 "first_resume_speed_mps": first_resume_speed_mps,
+                "target_bend_at_m": env.bend_at_m,
+                "entered_second_leg": entered_second_leg,
+                "progress_is_monotone": progress_is_monotone,
                 "target_stop_position_m": env.stop_position_m,
                 "first_hold_position_m": first_hold_position_m,
                 "verified_stop_position_m": verified_stop_position_m,

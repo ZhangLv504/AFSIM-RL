@@ -542,6 +542,17 @@ foreach ($deliveryWorkers in @(1, 4)) {
 
 20 m/s 对照组和 10 m/s 留出组各 60 局，均完成送达。两组实测停车位置都约为 40.06 米，恢复速度分别为 20 和 10 m/s，用时分别为 8 和 14 个仿真秒。固定路线模型与混合训练模型在 10 m/s 上均 20/20，送达率和用时相同。完整 pytest 共 100 项通过，原固定轨迹和长度／停车点组合的冒烟复验也通过。 [速度对照摘要](../workspace/neutral_delivery/route-evaluation/run-5opgm496/summary.json)
 
+#### 冻结权重的单弯路线对照
+
+`--bend-m 30` 在沿程约 30 米处加入一个向东的直角转弯，保留约 111.12 米的总路线长度、20 m/s 巡航速度和沿程 40 米停车点。无武装插件按车辆在两段路线上的投影计算累计距离和剩余路程，并记录车辆进入第二段时的坐标。到达判定还检验离终点的实际距离。AFSIM 的路线移动器负责转弯，策略继续负责行驶、停车和恢复的动作选择。
+
+```powershell
+cmake --build workspace/neutral_delivery/plugin-build --config Release
+.\.venv\Scripts\python.exe -m tools.evaluate_neutral_delivery_routes --benchmark-report workspace/neutral_delivery/benchmark/run-ai9m_idt/summary.json --benchmark-report workspace/neutral_delivery/benchmark/run-ztfrw0qb/summary.json --bend-m 30 --episodes 20 --eval-seed 7000
+```
+
+在原直线和单弯路线上，规则基线与两份冻结模型均分别 20/20 送达，均用时 8 个仿真秒。单弯实测总长约 111.12 米，60 局均进入第二段，沿程距离没有回退，在沿程约 40.02 米处停满两秒，随后恢复至 20 m/s。两份检查点的哈希保持一致。Release 重建、102 项 pytest、原固定轨迹验收及 10 m/s 冒烟复验均通过。 [单弯对照摘要](../workspace/neutral_delivery/route-evaluation/run-m19_jhud/summary.json)
+
 ## M0a 出口条件核对
 
 原方案要求三项前置验证全部满足后才能进入 M0b。运动仲裁接口已经定型；四技能微场景已证明执行语义可观测，但完整联合 A/B 结局与目标工作负载的吞吐取舍尚未完成。**当前阶段保持在 M0a。** [V3 最终技术方案第 10.1 节](AFSIM_V3_最终技术方案.md)

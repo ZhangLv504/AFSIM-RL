@@ -1,4 +1,5 @@
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -40,6 +41,16 @@ def test_route_render_changes_both_waypoint_speeds():
     assert changed.replace(" speed 10 m/s", " speed 20 m/s") == original
 
 
+def test_route_render_adds_a_north_to_east_bend():
+    changed = render_delivery_route(None, bend_at_m=30)
+    waypoints = [line.split() for line in changed.splitlines() if line.strip().startswith("position ")]
+    assert len(waypoints) == 3
+    assert waypoints[0][2] == waypoints[1][2]
+    assert waypoints[1][1] == waypoints[2][1]
+    assert float(waypoints[1][1][:-1]) > float(waypoints[0][1][:-1])
+    assert float(waypoints[2][2][:-1]) > float(waypoints[1][2][:-1])
+
+
 @pytest.mark.skipif(
     not (DEFAULT_MISSION.is_file() and (DEFAULT_PLUGIN_DIR / "wsf_neutral_delivery.dll").is_file()),
     reason="AFSIM SDK mission and the neutral delivery Release plugin are required",
@@ -70,6 +81,7 @@ def test_holdout_identity_uses_route_stop_and_speed():
     assert not same_delivery_case(training, DeliveryCase(80, 60))
     assert not same_delivery_case(training, DeliveryCase(95, 20))
     assert not same_delivery_case(training, DeliveryCase(80, 20, 10))
+    assert not same_delivery_case(training, DeliveryCase(80, 20, bend_at_m=30))
     assert same_delivery_case(DeliveryCase(), DeliveryCase(DEFAULT_ROUTE_LENGTH_M, 40))
 
 
@@ -119,3 +131,31 @@ def test_unseen_cruise_speed_is_restored_after_stop_in_afsim(tmp_path):
     assert episode["verified_stop_position_m"] == pytest.approx(40, abs=1)
     assert episode["steps"] == 14
     assert episode["outcome"] == "delivered"
+
+
+@pytest.mark.skipif(
+    not (DEFAULT_MISSION.is_file() and (DEFAULT_PLUGIN_DIR / "wsf_neutral_delivery.dll").is_file()),
+    reason="AFSIM SDK mission and the neutral delivery Release plugin are required",
+)
+def test_rule_drives_the_bend_then_stops_and_resumes_in_afsim(tmp_path):
+    with AfsimNeutralDeliveryEnv(run_root=tmp_path, bend_at_m=30) as env:
+        result = evaluate_policy(env, rule_action, [7000])
+    episode, = result["episodes"]
+    assert episode["route_length_m"] == pytest.approx(DEFAULT_ROUTE_LENGTH_M, abs=LENGTH_TOLERANCE_M)
+    assert episode["outcome"] == "delivered"
+    assert episode["verified_stop_position_m"] == pytest.approx(40, abs=1)
+    assert episode["first_resume_speed_mps"] == pytest.approx(20)
+    assert episode["entered_second_leg"] is True
+    assert episode["progress_is_monotone"]
+
+    stdout = Path(episode["run_directory"], "mission.stdout.log").read_text(encoding="utf-8")
+    path_frames = [line.split() for line in stdout.splitlines() if line.startswith("NEUTRAL_DELIVERY_PATH ")]
+    progress = [
+        float(line.split()[3]) for line in stdout.splitlines() if line.startswith("NEUTRAL_DELIVERY state ")
+    ]
+    assert len(path_frames) == len(progress) == episode["steps"] + 1
+    assert all(delta >= -0.01 for delta in np.diff(progress))
+    assert {int(frame[2]) for frame in path_frames} == {1, 2}
+    second_leg = next(frame for frame in path_frames if frame[2] == "2")
+    assert float(second_leg[3]) > float(path_frames[0][3])
+    assert float(second_leg[4]) > float(path_frames[0][4])

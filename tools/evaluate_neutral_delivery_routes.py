@@ -1,4 +1,4 @@
-"""Compare frozen checkpoints on the original task and unseen route, stop, or speed settings."""
+"""Compare frozen checkpoints on the original task and unseen route, stop, speed, or bend settings."""
 
 from __future__ import annotations
 
@@ -85,10 +85,15 @@ def route_length_matches(measured_m: float, nominal_m: float) -> bool:
 def same_delivery_case(first: DeliveryCase, second: DeliveryCase) -> bool:
     first_length = DEFAULT_ROUTE_LENGTH_M if first.route_length_m is None else first.route_length_m
     second_length = DEFAULT_ROUTE_LENGTH_M if second.route_length_m is None else second.route_length_m
+    same_bend = first.bend_at_m == second.bend_at_m or (
+        first.bend_at_m is not None and second.bend_at_m is not None
+        and route_length_matches(first.bend_at_m, second.bend_at_m)
+    )
     return (
         route_length_matches(first_length, second_length)
         and first.stop_position_m == second.stop_position_m
         and abs(first.cruise_speed_mps - second.cruise_speed_mps) <= SPEED_TOLERANCE_MPS
+        and same_bend
     )
 
 
@@ -99,6 +104,7 @@ def main() -> int:
     holdout.add_argument("--route-m", type=float, nargs="+", help="Unseen lengths, with the original stop position.")
     holdout.add_argument("--stop-m", type=float, nargs="+", help="Unseen stop positions, with the original route length.")
     holdout.add_argument("--speed-mps", type=float, nargs="+", help="Unseen cruise speeds on the original route and stop.")
+    holdout.add_argument("--bend-m", type=float, nargs="+", help="Add one right-angle bend at this route distance.")
     holdout.add_argument(
         "--case", type=float, nargs=2, action="append", metavar=("LENGTH_M", "STOP_M"),
         help="Unseen length and stop combination. May be repeated.",
@@ -117,7 +123,20 @@ def main() -> int:
     if len(set(lengths)) != len(lengths):
         parser.error("route-m must contain distinct lengths")
     cases = [("original", DeliveryCase())]
-    if args.speed_mps:
+    if args.bend_m:
+        try:
+            bend_cases = [DeliveryCase(bend_at_m=bend) for bend in args.bend_m]
+        except ValueError as error:
+            parser.error(str(error))
+        if any(
+            same_delivery_case(case, other)
+            for index, case in enumerate(bend_cases)
+            for other in bend_cases[:index]
+        ):
+            parser.error("bend-m must give distinct bend positions")
+        cases.extend((f"bend-{index}", case) for index, case in enumerate(bend_cases, 1))
+        holdout_dimension = "bend"
+    elif args.speed_mps:
         try:
             speed_cases = [DeliveryCase(cruise_speed_mps=speed) for speed in args.speed_mps]
         except ValueError as error:
@@ -167,6 +186,7 @@ def main() -> int:
             mission=args.mission, plugin_dir=args.plugin_dir, run_root=output / label,
             route_length_m=case.route_length_m, stop_position_m=case.stop_position_m,
             cruise_speed_mps=case.cruise_speed_mps,
+            bend_at_m=case.bend_at_m,
         )
 
     with make_env("checkpoint-spec") as env:
@@ -201,6 +221,7 @@ def main() -> int:
                 "measured_m": measured_m,
                 "stop_position_m": case.stop_position_m,
                 "cruise_speed_mps": case.cruise_speed_mps,
+                "bend_at_m": case.bend_at_m,
                 "rule": rule,
                 "models": model_results,
             }
@@ -244,7 +265,23 @@ def main() -> int:
         ),
         "original_models_reproduced": all(model["success_rate"] == 1.0 for model in original["models"]),
     }
-    if args.speed_mps:
+    if args.bend_m:
+        report["checks"]["fixed_route_length_stop_and_speed"] = all(
+            route_length_matches(route["measured_m"], original["measured_m"])
+            and route["stop_position_m"] == original["stop_position_m"]
+            and route["cruise_speed_mps"] == original["cruise_speed_mps"]
+            for route in holdouts
+        )
+        report["checks"]["delivered_bend_traces_verified"] = all(
+            episode["target_bend_at_m"] == route["bend_at_m"]
+            and episode["entered_second_leg"] is True
+            and episode["progress_is_monotone"]
+            for route in holdouts
+            for result in (route["rule"], *route["models"])
+            for episode in result["episodes"]
+            if episode["outcome"] == "delivered"
+        )
+    elif args.speed_mps:
         report["checks"]["fixed_route_and_stop"] = all(
             route_length_matches(route["measured_m"], original["measured_m"])
             and route["stop_position_m"] == original["stop_position_m"]
